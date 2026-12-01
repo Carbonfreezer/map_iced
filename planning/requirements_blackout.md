@@ -39,8 +39,9 @@ polygon with interiors.
   sub-path per hole and fills with `fill::Rule::EvenOdd` (or keeps `NonZero` with the holes clockwise). Today it
   fills one path with the default rule, which already handles a non-convex ring without holes.
 - **The centre must lie inside.** A region reports the centre of its bounds as its centre (`region_system.rs:193`);
-  for a U-shaped district that point can lie outside. The game uses the centre as the anchor of a star (section 2)
-  and as the target of arrows. Default for `Polygon`: `geo::InteriorPoint`, a point guaranteed inside. *Option:* an
+  for a U-shaped district that point can lie outside. The game uses the centre as the target of arrows. *Changed
+  (2026-12-01): no longer as the anchor of a star; the information drive now anchors to a district centre place of
+  its own (a waypoint, section 2).* Default for `Polygon`: `geo::InteriorPoint`, a point guaranteed inside. *Option:* an
   explicit `center: Option<LatitudeLongitude>` in the variant for a hand-placed centre.
 - **Projection as today:** the rings are projected vertex by vertex to Mercator and drawn with straight edges, the
   same way for drawing and hit test (`region_system.rs:177`).
@@ -55,7 +56,9 @@ overlap, so this needs no change.
 ## 2. Star: waypoints anchored to another annotation
 
 **Use:** several cars working at one site are drawn spread around it, one per spoke (`blackout/planning/UI_Sketches/
-Star.png`). Cars on an information drive are anchored to a district, i.e. to a region's centre.
+Star.png`). Cars on an information drive are anchored to the district centre, a place of its own (a market square), so a waypoint
+like every other site. *Changed (2026-12-01): was a region's centre.* Anchoring to a region stays possible but the
+game no longer needs it.
 
 **Today:** a waypoint has its own position only (`waypoint_system.rs:92`); it is drawn centred on it, culled and
 hit-tested by its Mercator rectangle with a pixel padding (`WAYPOINT_HALF_SIZE`).
