@@ -1,9 +1,13 @@
 //! Contains the compounded subsystems for way points, paths and regions.
 
-use crate::annotation_system::annotation_support::{Annotation, AnnotationError, AnnotationKey};
+use crate::annotation_system::annotation_support::{
+    Annotation, AnnotationError, AnnotationKey, MercatorRectangle,
+};
 use crate::annotation_system::path_system::PathSystem;
 use crate::annotation_system::region_system::RegionSystem;
-use crate::annotation_system::waypoint_system::WaypointSystem;
+use crate::annotation_system::waypoint_system::{WAYPOINT_HALF_SIZE, WaypointKey, WaypointSystem};
+use crate::gui_system::latitude_longitude::LatitudeLongitude;
+use crate::gui_system::map_widget::focus::FocusTarget;
 
 /// The annotation system as a compound of one separate subsystem per annotation kind:
 /// way points, paths and regions. Each kind keeps its own storage, unifying
@@ -81,6 +85,88 @@ impl AnnotationSystem {
             .ok_or(AnnotationError::KeyNotContained)
     }
 
+    /// The centre of the annotation `anchor` that way points anchored to it stand
+    /// around, `None` if it does not exist. A way point counts with its own position,
+    /// anchors do not chain.
+    fn anchor_center(&self, anchor: AnnotationKey) -> Option<LatitudeLongitude> {
+        match anchor {
+            AnnotationKey::Waypoint(key) => self
+                .waypoint_system
+                .waypoint_collection
+                .get(key)
+                .map(|waypoint| waypoint.own_position()),
+            other => self
+                .get_specific_element(other)
+                .ok()
+                .map(|annotation| annotation.get_center()),
+        }
+    }
+
+    /// The centre of the anchor of the way point `key`, as it is now, if the way
+    /// point is anchored to an existing annotation.
+    fn current_anchor_center(&self, key: AnnotationKey) -> Option<LatitudeLongitude> {
+        let AnnotationKey::Waypoint(key) = key else {
+            return None;
+        };
+        let anchor = self
+            .waypoint_system
+            .waypoint_collection
+            .get(key)?
+            .anchor
+            .as_ref()?;
+        self.anchor_center(anchor.key)
+    }
+
+    /// Hands every anchored way point the current centre of its anchor, and releases
+    /// those whose anchor is gone. Runs before the widgets take their snapshot, as
+    /// the anchors may have moved since.
+    pub(crate) fn resolve_anchors(&mut self) {
+        let centers: Vec<(WaypointKey, Option<LatitudeLongitude>)> = self
+            .waypoint_system
+            .waypoint_collection
+            .iter()
+            .filter_map(|(key, waypoint)| {
+                let anchor = waypoint.anchor.as_ref()?;
+                Some((key, self.anchor_center(anchor.key)))
+            })
+            .collect();
+        for (key, center) in centers {
+            let waypoint = &mut self.waypoint_system.waypoint_collection[key];
+            match (center, waypoint.anchor.as_mut()) {
+                (Some(center), Some(anchoring)) => {
+                    anchoring.resolved = Some(MercatorRectangle::create_from_position(
+                        center,
+                        WAYPOINT_HALF_SIZE,
+                    ))
+                }
+                _ => waypoint.anchor = None,
+            }
+        }
+    }
+
+    /// The point the annotation `key` stands for, see [`Annotation::get_center`],
+    /// with the anchor of a way point taken as it is now.
+    pub(crate) fn center(&self, key: AnnotationKey) -> Result<LatitudeLongitude, AnnotationError> {
+        let annotation = self.get_specific_element(key)?;
+        Ok(self
+            .current_anchor_center(key)
+            .unwrap_or_else(|| annotation.get_center()))
+    }
+
+    /// What a focus on the annotation `key` aims at, see [`Annotation::focus_target`],
+    /// with the anchor of a way point taken as it is now.
+    pub(crate) fn focus_target(
+        &self,
+        key: AnnotationKey,
+        fill: f32,
+    ) -> Result<FocusTarget, AnnotationError> {
+        let annotation = self.get_specific_element(key)?;
+        Ok(match self.current_anchor_center(key) {
+            Some(center) => FocusTarget::Position(center),
+            None => annotation.focus_target(fill),
+        })
+    }
+
     pub(crate) fn get_specific_element(
         &self,
         key: AnnotationKey,
@@ -103,5 +189,60 @@ impl AnnotationSystem {
                 .map(|value| value as &dyn Annotation),
         };
         annotation.ok_or(AnnotationError::KeyNotContained)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::annotation_system::region_system::{RegionShape, RegionStyle};
+    use crate::annotation_system::waypoint_system::WaypointSymbol;
+    use iced::Color;
+
+    #[test]
+    fn way_point_follows_its_region_anchor_until_it_is_deleted() {
+        let mut system = AnnotationSystem::default();
+        let center = LatitudeLongitude::new(49.75, 6.63);
+        let circle = RegionShape::Circle {
+            center,
+            radius_meter: 1_000.0,
+        };
+        let style = RegionStyle {
+            fill: Color::WHITE,
+            border: Color::BLACK,
+        };
+        let region = system
+            .region_system
+            .add_region(circle, style, None)
+            .unwrap();
+        let own = LatitudeLongitude::new(50.0, 7.0);
+        let car =
+            system
+                .waypoint_system
+                .add_way_point(WaypointSymbol::cross(Color::WHITE), own, None);
+        system
+            .waypoint_system
+            .set_anchor(car, Some(region.into()))
+            .unwrap();
+
+        // Asked before any widget resolved it, the anchor counts already.
+        assert_eq!(system.center(car.into()), Ok(center));
+        assert!(matches!(
+            system.focus_target(car.into(), 0.9),
+            Ok(FocusTarget::Position(p)) if p == center
+        ));
+        system.resolve_anchors();
+        let info = system.get_specific_element(car.into()).unwrap();
+        assert_eq!(info.get_center(), center);
+        assert_ne!(info.pixel_offset(), iced::Vector::ZERO);
+
+        system.region_system.delete_region(region).unwrap();
+        system.resolve_anchors();
+        assert_eq!(system.center(car.into()), Ok(own));
+        assert!(
+            system.waypoint_system.waypoint_collection[car]
+                .anchor
+                .is_none()
+        );
     }
 }

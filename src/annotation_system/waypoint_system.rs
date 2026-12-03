@@ -1,8 +1,13 @@
 //! This module administrates the way points, A way point is a single isolated location on the map.
 //! This differentiates from the paths, where several points are interconnected with each other.
+//!
+//! A way point can be anchored to another annotation, see [`WaypointSystem::set_anchor`]:
+//! the way points of one anchor are drawn around it as a star, each on a spoke of
+//! fixed pixel length.
 
 use crate::annotation_system::annotation_support::{
-    Annotation, ClosestPoint, DirectionFlag, LabelPosition, MercatorRectangle, RenderingInformation,
+    Annotation, AnnotationKey, ClosestPoint, DirectionFlag, LabelPosition, MercatorRectangle,
+    RenderingInformation,
 };
 use crate::gui_system::internal_math::MercatorPoint;
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
@@ -11,15 +16,39 @@ use crate::gui_system::map_widget::focus::FocusTarget;
 /// do not have to depend on `bytes` themselves and keep its version in step with ours.
 /// Everyone else passes a `Vec<u8>` or `&'static [u8]`.
 pub use bytes::Bytes;
-use iced::Color;
 use iced::advanced::image::Handle;
+use iced::{Color, Vector};
 use slotmap::{SlotMap, new_key_type};
+use std::f32::consts::TAU;
 
 /// Half the size of a way point symbol in pixels. It is at the same time the pixel
 /// padding of the way point's [`MercatorRectangle`], which the widget uses for
 /// culling, hit testing and the size of the drawn symbol. Widening the padding
 /// therefore also grows the symbol.
-const WAYPOINT_HALF_SIZE: f64 = 12.0;
+pub(crate) const WAYPOINT_HALF_SIZE: f64 = 12.0;
+
+/// How many spokes a ring of a star has, evenly spread starting at north.
+const SPOKES_PER_RING: u16 = 8;
+
+/// The pixel length of the spokes of the first ring of a star, from the anchor to
+/// the centre of the symbol. Leaves a gap of two symbol sizes between neighbours.
+const FIRST_RING_RADIUS: f32 = 40.0;
+
+/// How much longer the spokes of each further ring are.
+const RING_SPACING: f32 = 30.0;
+
+/// The pixel offset of the symbol on `spoke` from its anchor, see
+/// [`WaypointSystem::set_anchor`]. Every second ring is turned by half a step, so
+/// that its spokes run between the symbols of the ring inside.
+pub(crate) fn spoke_offset(spoke: u16) -> Vector {
+    let ring = spoke / SPOKES_PER_RING;
+    let step = TAU / SPOKES_PER_RING as f32;
+    let turn = if ring % 2 == 1 { 0.5 } else { 0.0 };
+    let angle = ((spoke % SPOKES_PER_RING) as f32 + turn) * step;
+    let radius = FIRST_RING_RADIUS + RING_SPACING * ring as f32;
+    // Clockwise from north, with y pointing down.
+    Vector::new(radius * angle.sin(), -radius * angle.cos())
+}
 
 new_key_type! {
     /// The handle of a way point inside a [`WaypointSystem`]. A type of its own, so
@@ -45,6 +74,10 @@ impl WaypointSymbol {
     /// const ICON: &[u8] = include_bytes!("../../assets/Test.png");
     /// let symbol = WaypointSymbol::image(ICON);
     /// ```
+    ///
+    /// Every call uploads the image anew to the graphics card, also for the same
+    /// data. To swap between symbols, e.g. a normal and a highlighted one, build each
+    /// once and hand over clones: a clone shares the uploaded image.
     pub fn image(data: impl Into<Bytes>) -> Self {
         WaypointSymbol(InternalWaypointImage::Image(Handle::from_bytes(
             data.into(),
@@ -72,10 +105,17 @@ pub struct WaypointSystem {
 }
 
 /// The errors of the [`WaypointSystem`]. A method that fails changes nothing.
+///
+/// Further errors may come without a breaking release, so a `match` on it outside
+/// this crate needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WaypointError {
     /// There is no way point with this key, or not any more.
     KeyNotContained,
+    /// The anchor handed to [`WaypointSystem::set_anchor`] cannot carry the way point,
+    /// see there.
+    InvalidAnchor,
 }
 
 impl WaypointSystem {
@@ -103,6 +143,8 @@ impl WaypointSystem {
             ),
             description,
             flag: None,
+            badge: None,
+            anchor: None,
         })
     }
 
@@ -177,7 +219,9 @@ impl WaypointSystem {
     }
 
     /// Flags the way point, or takes the flag away with `None`. A flagged way point
-    /// gets an arrow on the edge of every widget it is off screen in.
+    /// gets an arrow on the edge of every widget it is off screen in; with
+    /// [`DirectionFlag::stay_when_visible`] the arrow stays at the symbol while it is
+    /// in view.
     ///
     /// # Example
     /// ```
@@ -187,7 +231,7 @@ impl WaypointSystem {
     /// use map_iced::gui_system::LatitudeLongitude;
     /// let mut system = WaypointSystem::default();
     /// let key = system.add_way_point(WaypointSymbol::cross(Color::WHITE), LatitudeLongitude::new(50.0, 7.0),None);
-    /// let flag = DirectionFlag { color: Color::from_rgb(1.0, 0.0, 0.0), priority: 3 };
+    /// let flag = DirectionFlag::new(Color::from_rgb(1.0, 0.0, 0.0), 3);
     /// assert!(system.set_flag(key, Some(flag)).is_ok());
     /// ```
     pub fn set_flag(
@@ -199,6 +243,129 @@ impl WaypointSystem {
             .get_mut(key)
             .ok_or(WaypointError::KeyNotContained)?
             .flag = flag;
+        Ok(())
+    }
+
+    /// Sets a short text drawn at the top right corner of the symbol on a dark
+    /// background, e.g. a count; `None` takes it away. Keep it to a few characters, it
+    /// is sized for the symbol. It is no part of the hit test: a click on it counts
+    /// for the way point only where it covers the symbol.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::waypoint_system::{WaypointSymbol, WaypointSystem};
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// let mut system = WaypointSystem::default();
+    /// let depot = system.add_way_point(WaypointSymbol::cross(Color::WHITE), LatitudeLongitude::new(50.0, 7.0), None);
+    /// // Seven vehicles rest there, drawn as one symbol.
+    /// assert!(system.set_badge(depot, Some("×7".to_string())).is_ok());
+    /// ```
+    pub fn set_badge(
+        &mut self,
+        key: WaypointKey,
+        badge: Option<String>,
+    ) -> Result<(), WaypointError> {
+        self.waypoint_collection
+            .get_mut(key)
+            .ok_or(WaypointError::KeyNotContained)?
+            .badge = badge;
+        Ok(())
+    }
+
+    /// Anchors the way point to another annotation, or releases it with `None`. An
+    /// anchored way point ignores its own position: it is drawn on a spoke of fixed
+    /// pixel length around the centre of its anchor (see
+    /// [`MapWidgetSystem::center`](crate::gui_system::map_widget_system::MapWidgetSystem::center)),
+    /// with a thin line to the anchor, at every zoom level. That way several way points
+    /// at one site, like vehicles working there, all stay visible, and so does the
+    /// anchor's own symbol.
+    ///
+    /// The spokes are spread clockwise from north, eight to a ring, further ones on
+    /// longer rings. A way point keeps its spoke until it is released or anchored
+    /// elsewhere, a newly anchored one takes the lowest free spoke, so no symbol jumps
+    /// when another one leaves. Hit test, culling, label and direction arrow follow
+    /// the drawn position; a focus on the way point aims at its anchor. Stars of
+    /// nearby anchors may overlap, nothing avoids that.
+    ///
+    /// Way points, regions and paths can be anchors; anchors do not chain. So
+    /// [`WaypointError::InvalidAnchor`] if the anchor is the way point itself, a way
+    /// point that does not exist or is anchored itself, or if other way points are
+    /// anchored to this one. A region or path is not checked here: once the anchor
+    /// is deleted, or if it never existed, the way point is released and returns to
+    /// its own position.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::waypoint_system::{WaypointSymbol, WaypointSystem};
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// let mut system = WaypointSystem::default();
+    /// let site = LatitudeLongitude::new(50.0, 7.0);
+    /// let market = system.add_way_point(WaypointSymbol::cross(Color::BLACK), site, Some("Market".to_string()));
+    /// // Two vehicles working at the market, drawn around it.
+    /// for _ in 0..2 {
+    ///     let vehicle = system.add_way_point(WaypointSymbol::cross(Color::WHITE), site, None);
+    ///     assert!(system.set_anchor(vehicle, Some(market.into())).is_ok());
+    /// }
+    /// ```
+    pub fn set_anchor(
+        &mut self,
+        key: WaypointKey,
+        anchor: Option<AnnotationKey>,
+    ) -> Result<(), WaypointError> {
+        let current = &self
+            .waypoint_collection
+            .get(key)
+            .ok_or(WaypointError::KeyNotContained)?
+            .anchor;
+        let Some(anchor) = anchor else {
+            self.waypoint_collection[key].anchor = None;
+            return Ok(());
+        };
+        if current
+            .as_ref()
+            .is_some_and(|current| current.key == anchor)
+        {
+            return Ok(());
+        }
+        if let AnnotationKey::Waypoint(anchor_key) = anchor {
+            let anchor_is_free = anchor_key != key
+                && self
+                    .waypoint_collection
+                    .get(anchor_key)
+                    .is_some_and(|waypoint| waypoint.anchor.is_none());
+            if !anchor_is_free {
+                return Err(WaypointError::InvalidAnchor);
+            }
+        }
+        let anchored_here = |waypoint: &WaypointInfo, target: AnnotationKey| {
+            waypoint
+                .anchor
+                .as_ref()
+                .is_some_and(|anchoring| anchoring.key == target)
+        };
+        if self
+            .waypoint_collection
+            .values()
+            .any(|waypoint| anchored_here(waypoint, key.into()))
+        {
+            return Err(WaypointError::InvalidAnchor);
+        }
+        let taken: Vec<u16> = self
+            .waypoint_collection
+            .values()
+            .filter(|waypoint| anchored_here(waypoint, anchor))
+            .filter_map(|waypoint| waypoint.anchor.as_ref().map(|anchoring| anchoring.spoke))
+            .collect();
+        let spoke = (0..)
+            .find(|spoke| !taken.contains(spoke))
+            .expect("fewer way points than spokes");
+        self.waypoint_collection[key].anchor = Some(Anchoring {
+            key: anchor,
+            spoke,
+            resolved: None,
+        });
         Ok(())
     }
 
@@ -214,12 +381,21 @@ impl WaypointSystem {
     /// let _ = system.delete_waypoint(key);
     /// ```
     pub fn delete_waypoint(&mut self, key: WaypointKey) -> Result<(), WaypointError> {
-        let deletion = self.waypoint_collection.remove(key);
-        if deletion.is_some() {
-            Ok(())
-        } else {
-            Err(WaypointError::KeyNotContained)
+        self.waypoint_collection
+            .remove(key)
+            .ok_or(WaypointError::KeyNotContained)?;
+        // The way points anchored to it return to their own positions.
+        let deleted = AnnotationKey::from(key);
+        for waypoint in self.waypoint_collection.values_mut() {
+            if waypoint
+                .anchor
+                .as_ref()
+                .is_some_and(|anchoring| anchoring.key == deleted)
+            {
+                waypoint.anchor = None;
+            }
         }
+        Ok(())
     }
 }
 
@@ -243,8 +419,38 @@ pub(crate) struct WaypointInfo {
     /// The direction arrow, if the way point is flagged. Set with
     /// [`WaypointSystem::set_flag`].
     pub(crate) flag: Option<DirectionFlag>,
-    /// The mercator rectangle for the waypoint.
+    /// The mercator rectangle around the way point's own position.
     pub(crate) mercator_rectangle: MercatorRectangle,
+    /// The short text at the corner of the symbol, see [`WaypointSystem::set_badge`].
+    pub(crate) badge: Option<String>,
+    /// The annotation the way point is anchored to, see [`WaypointSystem::set_anchor`].
+    pub(crate) anchor: Option<Anchoring>,
+}
+
+/// Where an anchored way point stands, see [`WaypointSystem::set_anchor`].
+#[derive(Debug, Clone)]
+pub(crate) struct Anchoring {
+    /// The annotation the way point is anchored to.
+    pub(crate) key: AnnotationKey,
+    /// The spoke of the star around the anchor, see [`spoke_offset`].
+    pub(crate) spoke: u16,
+    /// The rectangle around the anchor's centre with the symbol padding, the way
+    /// point's cull bounds while anchored. Filled in by
+    /// `AnnotationSystem::resolve_anchors` before the widgets get their snapshot;
+    /// until then the way point stands at its own position.
+    pub(crate) resolved: Option<MercatorRectangle>,
+}
+
+impl WaypointInfo {
+    /// The way point's own position, whether it is anchored or not.
+    pub(crate) fn own_position(&self) -> LatitudeLongitude {
+        self.mercator_rectangle.get_center()
+    }
+
+    /// The rectangle around the anchor's centre, if the way point stands on a spoke.
+    fn resolved_anchor(&self) -> Option<&MercatorRectangle> {
+        self.anchor.as_ref()?.resolved.as_ref()
+    }
 }
 
 impl Annotation for WaypointInfo {
@@ -253,7 +459,7 @@ impl Annotation for WaypointInfo {
     }
 
     fn cull_bounds(&self) -> &MercatorRectangle {
-        &self.mercator_rectangle
+        self.resolved_anchor().unwrap_or(&self.mercator_rectangle)
     }
 
     /// A way point has no extent, its padded bounds are the hit area.
@@ -261,13 +467,29 @@ impl Annotation for WaypointInfo {
         ClosestPoint::Inside
     }
 
-    /// A way point has no extent to fit, the focus keeps the zoom level.
+    /// A way point has no extent to fit, the focus keeps the zoom level. An anchored
+    /// one aims at its anchor.
     fn focus_target(&self, _fill: f32) -> FocusTarget {
         FocusTarget::Position(self.get_center())
     }
 
     fn label_anchor(&self, _cursor: LatitudeLongitude) -> LabelPosition {
-        LabelPosition::FixGeoLocation(self.mercator_rectangle.get_center())
+        LabelPosition::FixGeoLocation(self.get_center())
+    }
+
+    fn pixel_offset(&self) -> Vector {
+        match &self.anchor {
+            Some(Anchoring {
+                spoke,
+                resolved: Some(_),
+                ..
+            }) => spoke_offset(*spoke),
+            _ => Vector::ZERO,
+        }
+    }
+
+    fn badge(&self) -> Option<&str> {
+        self.badge.as_deref()
     }
 
     fn get_flag(&self) -> Option<DirectionFlag> {
@@ -330,5 +552,122 @@ mod tests {
         };
         assert_eq!(color, Color::BLACK);
         assert_eq!(stored.description.as_deref(), Some("Moved"));
+    }
+
+    fn add(system: &mut WaypointSystem) -> WaypointKey {
+        system.add_way_point(
+            WaypointSymbol::cross(Color::WHITE),
+            LatitudeLongitude::new(50.0, 7.0),
+            None,
+        )
+    }
+
+    fn spoke(system: &WaypointSystem, key: WaypointKey) -> Option<u16> {
+        system.waypoint_collection[key]
+            .anchor
+            .as_ref()
+            .map(|anchoring| anchoring.spoke)
+    }
+
+    #[test]
+    fn spokes_start_north_and_turn_clockwise() {
+        let north = spoke_offset(0);
+        assert!(north.x.abs() < 1e-4 && (north.y + FIRST_RING_RADIUS).abs() < 1e-4);
+        let east = spoke_offset(2);
+        assert!((east.x - FIRST_RING_RADIUS).abs() < 1e-4 && east.y.abs() < 1e-4);
+        // The second ring is longer and turned by half a step.
+        let outer = spoke_offset(SPOKES_PER_RING);
+        let radius = FIRST_RING_RADIUS + RING_SPACING;
+        assert!((outer.x.hypot(outer.y) - radius).abs() < 1e-3);
+        assert!((outer.x.atan2(-outer.y).to_degrees() - 22.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn anchored_way_points_keep_their_spokes() {
+        let mut system = WaypointSystem::default();
+        let anchor = add(&mut system);
+        let cars: Vec<_> = (0..3).map(|_| add(&mut system)).collect();
+        for car in &cars {
+            system.set_anchor(*car, Some(anchor.into())).unwrap();
+        }
+        assert_eq!(
+            cars.iter()
+                .map(|car| spoke(&system, *car))
+                .collect::<Vec<_>>(),
+            [Some(0), Some(1), Some(2)]
+        );
+
+        // The middle one leaves, the others stay put, a new one fills the gap.
+        system.set_anchor(cars[1], None).unwrap();
+        assert_eq!(spoke(&system, cars[2]), Some(2));
+        let newcomer = add(&mut system);
+        system.set_anchor(newcomer, Some(anchor.into())).unwrap();
+        assert_eq!(spoke(&system, newcomer), Some(1));
+        // Anchoring again to the same anchor keeps the spoke.
+        system.set_anchor(cars[2], Some(anchor.into())).unwrap();
+        assert_eq!(spoke(&system, cars[2]), Some(2));
+
+        // Deleting the anchor releases them all.
+        system.delete_waypoint(anchor).unwrap();
+        assert!(
+            system
+                .waypoint_collection
+                .values()
+                .all(|w| w.anchor.is_none())
+        );
+    }
+
+    #[test]
+    fn anchors_do_not_chain() {
+        let mut system = WaypointSystem::default();
+        let (a, b, c) = (add(&mut system), add(&mut system), add(&mut system));
+        assert_eq!(
+            system.set_anchor(a, Some(a.into())),
+            Err(WaypointError::InvalidAnchor)
+        );
+        system.set_anchor(b, Some(a.into())).unwrap();
+        // Onto an anchored way point, or anchoring an anchor.
+        assert_eq!(
+            system.set_anchor(c, Some(b.into())),
+            Err(WaypointError::InvalidAnchor)
+        );
+        assert_eq!(
+            system.set_anchor(a, Some(c.into())),
+            Err(WaypointError::InvalidAnchor)
+        );
+        // A deleted way point is no anchor either.
+        system.delete_waypoint(c).unwrap();
+        assert_eq!(
+            system.set_anchor(b, Some(c.into())),
+            Err(WaypointError::InvalidAnchor)
+        );
+        assert_eq!(spoke(&system, b), Some(0), "a failed call changes nothing");
+        assert_eq!(
+            system.set_anchor(c, None),
+            Err(WaypointError::KeyNotContained)
+        );
+    }
+
+    #[test]
+    fn anchored_way_point_stands_at_its_anchor_once_resolved() {
+        let mut system = WaypointSystem::default();
+        let anchor = add(&mut system);
+        let car = add(&mut system);
+        system.set_anchor(car, Some(anchor.into())).unwrap();
+        // Unresolved, it stays where it is.
+        assert_eq!(system.waypoint_collection[car].pixel_offset(), Vector::ZERO);
+        let elsewhere = LatitudeLongitude::new(51.0, 8.0);
+        system.waypoint_collection[car]
+            .anchor
+            .as_mut()
+            .unwrap()
+            .resolved = Some(MercatorRectangle::create_from_position(
+            elsewhere,
+            WAYPOINT_HALF_SIZE,
+        ));
+        let info = &system.waypoint_collection[car];
+        assert_eq!(info.get_center(), elsewhere);
+        assert_eq!(info.pixel_offset(), spoke_offset(0));
+        assert!(matches!(info.focus_target(0.9), FocusTarget::Position(p) if p == elsewhere));
     }
 }

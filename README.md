@@ -19,10 +19,13 @@ regions and paths as interactive annotations.
 - **A tile cache on disk** with a size limit, shared by all map widgets of the
   application, that can be cleared at runtime to reload outdated tiles or to remove
   it for good.
-- **Way points** with image or cross markers, hover texts and flags whose direction
-  arrows point to them when they are off screen.
-- **Regions**: circles, sectors and convex hulls, e.g. for a cordon or a forecast gas
-  plume, replaceable without losing their key or style.
+- **Way points** with image or cross markers, hover texts, count badges and flags
+  whose direction arrows point to them when they are off screen, or also in view.
+  Way points can be anchored to another annotation and are then spread around it
+  as a star, at a fixed distance in pixels.
+- **Regions**: circles, sectors, convex hulls and polygons with holes, e.g. for a
+  cordon, a forecast gas plume or a district, replaceable without losing their key
+  or style.
 - **Paths**, e.g. GPX tracks, with the distance from the start at the hovered point.
 - **Events as iced messages**: selection, hover, clicks on the map or on a direction
   arrow, and the arrival of a focus animation.

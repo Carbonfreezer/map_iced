@@ -6,7 +6,10 @@ use crate::annotation_system::annotation_support::{
 };
 use crate::gui_system::internal_math::MercatorPoint;
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
-use geo::{Area, BoundingRect, Closest, ClosestPoint as _, ConvexHull, MultiPoint, Polygon, point};
+use geo::{
+    Area, BoundingRect, Closest, ClosestPoint as _, ConvexHull, InteriorPoint, LineString,
+    MultiPoint, Polygon, Validation, Winding, point,
+};
 use iced::Color;
 use slotmap::{SlotMap, new_key_type};
 
@@ -33,7 +36,7 @@ pub(crate) struct Region {
     bounds: MercatorRectangle,
     /// The point the region stands for, reported by [`Annotation::get_center`] and
     /// targeted by the direction arrow: the apex of a sector, the centre of a circle,
-    /// the centre of the bounds otherwise.
+    /// a point inside a polygon, the centre of the bounds of a convex hull.
     center: LatitudeLongitude,
     /// The ring as polygon in Mercator space for the hit test, see
     /// [`Annotation::closest_point`].
@@ -99,23 +102,33 @@ pub struct RegionSystem {
 }
 
 /// The errors of the [`RegionSystem`]. A method that fails changes nothing.
+///
+/// Further errors may come without a breaking release, so a `match` on it outside
+/// this crate needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RegionError {
     /// There is no region with this key, or not any more.
     KeyNotContained,
     /// The shape would span no area, see the variants of [`RegionShape`] for when.
     DegenerateShape,
+    /// The rings of a [`RegionShape::Polygon`] do not form a valid polygon: a ring
+    /// crosses itself, a hole reaches outside the exterior, or two rings cross or
+    /// overlap. A coordinate that is not finite counts as such too.
+    InvalidShape,
 }
 
 /// Everything a region derives from its [`RegionShape`].
 struct Outline {
-    /// The open counter-clockwise ring.
+    /// The open counter-clockwise exterior ring.
     positions_ccw: Vec<LatitudeLongitude>,
+    /// The open clockwise holes.
+    holes_cw: Vec<Vec<LatitudeLongitude>>,
     /// The point the region reports as its centre.
     center: LatitudeLongitude,
     /// The bounds of the ring.
     bounds: MercatorRectangle,
-    /// The ring as polygon in Mercator space for the hit test.
+    /// The rings as polygon in Mercator space for the hit test.
     mercator_polygon: Polygon,
 }
 
@@ -167,12 +180,40 @@ pub enum RegionShape {
         heading_degree: f64,
         opening_degree: f64,
     },
+    /// Any simple polygon, convex or not, with `holes` cut out of it, e.g. a district
+    /// that encloses another one. Each ring is given open or closed and in either
+    /// direction; a repeated closing point is dropped, and the rings are brought to
+    /// counter-clockwise for the exterior and clockwise for the holes.
+    ///
+    /// The edges are straight in Mercator space, as on the map, for the drawing and the
+    /// hit test alike. A ring of fewer than three points, or one that spans no area,
+    /// gives [`RegionError::DegenerateShape`]. A ring that crosses itself, a hole that
+    /// reaches outside the exterior, or rings that cross or overlap each other give
+    /// [`RegionError::InvalidShape`]; for those, what is drawn as filled and what a
+    /// click counts as inside could differ.
+    ///
+    /// The region reports `center` as its centre, or with `None` a point that lies
+    /// inside the polygon for sure (the centre of the bounds of a U-shaped polygon
+    /// may not). A hand-placed `center` is taken as given, even outside.
+    Polygon {
+        exterior: Vec<LatitudeLongitude>,
+        holes: Vec<Vec<LatitudeLongitude>>,
+        center: Option<LatitudeLongitude>,
+    },
 }
 
 impl RegionShape {
     /// Everything the region derives from the shape, see [`Self::ring`] for when it
     /// fails.
     fn outline(&self) -> Result<Outline, RegionError> {
+        if let RegionShape::Polygon {
+            exterior,
+            holes,
+            center,
+        } = self
+        {
+            return polygon_outline(exterior, holes, *center);
+        }
         let (positions_ccw, center) = self.ring()?;
         // Projected vertex by vertex, the same way the outline gets drawn. Mercator y
         // points south, so the ring runs clockwise here, which geo does not mind.
@@ -192,6 +233,7 @@ impl RegionShape {
         Ok(Outline {
             center: center.unwrap_or_else(|| bounds.get_center()),
             positions_ccw,
+            holes_cw: vec![],
             bounds,
             mercator_polygon,
         })
@@ -202,6 +244,7 @@ impl RegionShape {
     /// gives [`RegionError::DegenerateShape`]; a radius that is not positive counts as such.
     fn ring(&self) -> Result<(Vec<LatitudeLongitude>, Option<LatitudeLongitude>), RegionError> {
         match self {
+            RegionShape::Polygon { .. } => unreachable!("handled by polygon_outline"),
             RegionShape::Circle {
                 center,
                 radius_meter,
@@ -221,14 +264,9 @@ impl RegionShape {
                     .collect::<Vec<_>>()
                     .into();
                 let hull = points.convex_hull();
-                // Points on one line still leave an area from rounding, so the area is
-                // taken relative to the squared size of the hull. Even a thin corridor,
-                // ten metres wide over ten kilometres, stays orders of magnitude above
-                // the threshold.
-                let size_squared = hull
-                    .bounding_rect()
-                    .map_or(0.0, |rect| rect.width().powi(2) + rect.height().powi(2));
-                if hull.unsigned_area() <= size_squared * DEGENERATE_AREA_RATIO {
+                // Even a thin corridor, ten metres wide over ten kilometres, stays
+                // orders of magnitude above the threshold.
+                if spans_no_area(&hull) {
                     return Err(RegionError::DegenerateShape);
                 }
                 // geo hands the exterior over counter-clockwise, but closed: the first
@@ -260,6 +298,119 @@ impl RegionShape {
             }
         }
     }
+}
+
+/// Whether the ring spans no area: its area is tiny against its squared size. Points
+/// on one line still leave an area from rounding, so the area is taken relative.
+/// Taken with longitude as x and latitude as y, so points on one line of latitude
+/// and longitude count as such, although Mercator bends that line a little.
+fn spans_no_area(ring: &Polygon) -> bool {
+    let size_squared = ring
+        .bounding_rect()
+        .map_or(0.0, |rect| rect.width().powi(2) + rect.height().powi(2));
+    ring.unsigned_area() <= size_squared * DEGENERATE_AREA_RATIO
+}
+
+/// The ring without a repeated closing point, at least three points long.
+fn open_ring(ring: &[LatitudeLongitude]) -> Result<Vec<LatitudeLongitude>, RegionError> {
+    let mut ring = ring.to_vec();
+    if ring.len() > 1 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    if ring.len() < 3 {
+        return Err(RegionError::DegenerateShape);
+    }
+    Ok(ring)
+}
+
+/// The ring projected vertex by vertex to Mercator, the way it gets drawn, and
+/// closed, as geo expects it.
+fn mercator_ring(ring: &[LatitudeLongitude]) -> LineString {
+    let mut ring: LineString = ring
+        .iter()
+        .map(|pos| {
+            let MercatorPoint { x, y } = (*pos).into();
+            (x, y)
+        })
+        .collect::<Vec<_>>()
+        .into();
+    ring.close();
+    ring
+}
+
+/// The ring with longitude as x and latitude as y, for [`spans_no_area`].
+fn degree_polygon(ring: &[LatitudeLongitude]) -> Polygon {
+    Polygon::new(
+        ring.iter()
+            .map(|pos| (pos.longitude, pos.latitude))
+            .collect::<Vec<_>>()
+            .into(),
+        vec![],
+    )
+}
+
+/// The outline of a [`RegionShape::Polygon`], see there for the rules.
+fn polygon_outline(
+    exterior: &[LatitudeLongitude],
+    holes: &[Vec<LatitudeLongitude>],
+    center: Option<LatitudeLongitude>,
+) -> Result<Outline, RegionError> {
+    let mut exterior = open_ring(exterior)?;
+    let mut holes = holes
+        .iter()
+        .map(|hole| open_ring(hole))
+        .collect::<Result<Vec<_>, _>>()?;
+    if exterior
+        .iter()
+        .chain(holes.iter().flatten())
+        .any(|pos| !pos.latitude.is_finite() || !pos.longitude.is_finite())
+    {
+        return Err(RegionError::InvalidShape);
+    }
+    for ring in std::iter::once(&exterior).chain(&holes) {
+        if spans_no_area(&degree_polygon(ring)) {
+            return Err(RegionError::DegenerateShape);
+        }
+    }
+
+    // Validated and oriented in Mercator space, where the edges are straight. Mercator
+    // y points south, so a ring that runs counter-clockwise on the map runs
+    // clockwise there.
+    if mercator_ring(&exterior).is_ccw() {
+        exterior.reverse();
+    }
+    for hole in &mut holes {
+        if mercator_ring(hole).is_cw() {
+            hole.reverse();
+        }
+    }
+    let mercator_polygon = Polygon::new(
+        mercator_ring(&exterior),
+        holes.iter().map(|hole| mercator_ring(hole)).collect(),
+    );
+    if !mercator_polygon.is_valid() {
+        return Err(RegionError::InvalidShape);
+    }
+
+    let bounds = MercatorRectangle::create_from_position_array(exterior.iter().copied(), 0.0)
+        .expect("a ring of three points");
+    let center = center.unwrap_or_else(|| {
+        let inside = mercator_polygon
+            .interior_point()
+            .expect("a valid polygon with an area has an interior point");
+        MercatorPoint {
+            x: inside.x(),
+            y: inside.y(),
+        }
+        .into()
+    });
+    Ok(Outline {
+        positions_ccw: exterior,
+        holes_cw: holes,
+        center,
+        bounds,
+        mercator_polygon,
+    })
 }
 
 impl RegionSystem {
@@ -297,6 +448,15 @@ impl RegionSystem {
     /// };
     /// assert!(system.add_region(sector, style, None).is_ok());
     ///
+    /// // A square district with a smaller one cut out of it.
+    /// let ring = |points: [(f64, f64); 4]| points.map(|(lat, long)| LatitudeLongitude::new(lat, long)).to_vec();
+    /// let district = RegionShape::Polygon {
+    ///     exterior: ring([(49.70, 6.60), (49.70, 6.70), (49.80, 6.70), (49.80, 6.60)]),
+    ///     holes: vec![ring([(49.74, 6.64), (49.74, 6.66), (49.76, 6.66), (49.76, 6.64)])],
+    ///     center: None,
+    /// };
+    /// assert!(system.add_region(district, style, None).is_ok());
+    ///
     /// // Two points span no area.
     /// let line = vec![LatitudeLongitude::new(49.70, 6.60), LatitudeLongitude::new(49.80, 6.70)];
     /// let result = system.add_region(RegionShape::ConvexHull { points: line }, style, None);
@@ -315,6 +475,7 @@ impl RegionSystem {
             mercator_polygon: outline.mercator_polygon,
             rendering_info: RenderingClosedShape {
                 positions_ccw: outline.positions_ccw,
+                holes_cw: outline.holes_cw,
                 core_color: style.fill,
                 border_color: style.border,
             },
@@ -325,7 +486,8 @@ impl RegionSystem {
     }
 
     /// The point the region stands for: the centre of a circle, the apex of a sector,
-    /// the centre of the bounds of a convex hull. Direction arrows point at it.
+    /// the centre of the bounds of a convex hull, a point inside a polygon or its
+    /// hand-placed centre. Direction arrows point at it.
     ///
     /// # Example
     /// ```
@@ -384,6 +546,7 @@ impl RegionSystem {
         region.bounds = outline.bounds;
         region.mercator_polygon = outline.mercator_polygon;
         region.rendering_info.positions_ccw = outline.positions_ccw;
+        region.rendering_info.holes_cw = outline.holes_cw;
         Ok(())
     }
 
@@ -438,7 +601,8 @@ impl RegionSystem {
     }
 
     /// Flags the region, or takes the flag away with `None`. A flagged region gets an
-    /// arrow on the edge of every widget it is off screen in, pointing at its centre.
+    /// arrow on the edge of every widget it is off screen in, pointing at its centre; with
+    /// [`DirectionFlag::stay_when_visible`] the arrow stays at the centre while it is in view.
     ///
     /// # Example
     /// ```
@@ -450,7 +614,7 @@ impl RegionSystem {
     /// let style = RegionStyle { fill: Color::WHITE, border: Color::BLACK };
     /// let circle = RegionShape::Circle { center: LatitudeLongitude::new(49.75, 6.63), radius_meter: 2_000.0 };
     /// let key = system.add_region(circle, style, None).expect("a valid circle");
-    /// let flag = DirectionFlag { color: Color::from_rgb(1.0, 0.0, 0.0), priority: 3 };
+    /// let flag = DirectionFlag::new(Color::from_rgb(1.0, 0.0, 0.0), 3);
     /// assert!(system.set_flag(key, Some(flag)).is_ok());
     /// ```
     pub fn set_flag(
@@ -725,6 +889,138 @@ mod tests {
             system.update_shape(key, valid),
             Err(RegionError::KeyNotContained)
         );
+    }
+
+    fn ring(points: &[(f64, f64)]) -> Vec<LatitudeLongitude> {
+        points
+            .iter()
+            .map(|&(lat, long)| LatitudeLongitude::new(lat, long))
+            .collect()
+    }
+
+    fn polygon(exterior: &[(f64, f64)], holes: &[&[(f64, f64)]]) -> RegionShape {
+        RegionShape::Polygon {
+            exterior: ring(exterior),
+            holes: holes.iter().map(|hole| ring(hole)).collect(),
+            center: None,
+        }
+    }
+
+    /// Twice the signed area, longitude as x and latitude as y; positive is
+    /// counter-clockwise.
+    fn doubled_area(ring: &[LatitudeLongitude]) -> f64 {
+        ring.iter()
+            .zip(ring.iter().cycle().skip(1))
+            .map(|(a, b)| a.longitude * b.latitude - b.longitude * a.latitude)
+            .sum()
+    }
+
+    /// A U open to the north: two prongs on a base, the bay between them at
+    /// longitude 6.63 to 6.67 north of latitude 49.72.
+    const U_SHAPE: [(f64, f64); 8] = [
+        (49.70, 6.60),
+        (49.70, 6.70),
+        (49.80, 6.70),
+        (49.80, 6.67),
+        (49.72, 6.67),
+        (49.72, 6.63),
+        (49.80, 6.63),
+        (49.80, 6.60),
+    ];
+
+    #[test]
+    fn non_convex_polygon_reports_a_centre_inside() {
+        let mut system = RegionSystem::default();
+        let key = system
+            .add_region(polygon(&U_SHAPE, &[]), STYLE, None)
+            .expect("a valid U");
+        let region = &system.region_collection[key];
+        // The centre of the bounds lies in the bay, outside.
+        let bounds_center = region.bounds.get_center();
+        assert!(!hits(region, bounds_center));
+        assert!(hits(region, region.get_center()));
+        // The prongs are inside, the bay is not.
+        assert!(hits(region, LatitudeLongitude::new(49.78, 6.61)));
+        assert!(hits(region, LatitudeLongitude::new(49.78, 6.69)));
+        assert!(!hits(region, LatitudeLongitude::new(49.78, 6.65)));
+    }
+
+    #[test]
+    fn polygon_rings_get_oriented_and_opened() {
+        let mut system = RegionSystem::default();
+        // Exterior clockwise and closed, hole counter-clockwise.
+        let exterior = [
+            (49.70, 6.60),
+            (49.80, 6.60),
+            (49.80, 6.70),
+            (49.70, 6.70),
+            (49.70, 6.60),
+        ];
+        let hole = [(49.74, 6.64), (49.74, 6.66), (49.76, 6.66), (49.76, 6.64)];
+        let key = system
+            .add_region(polygon(&exterior, &[&hole]), STYLE, None)
+            .expect("a square with a hole");
+        let region = &system.region_collection[key];
+        let info = &region.rendering_info;
+        assert_eq!(info.positions_ccw.len(), 4, "closing point dropped");
+        assert!(doubled_area(&info.positions_ccw) > 0.0);
+        assert_eq!(info.holes_cw.len(), 1);
+        assert!(doubled_area(&info.holes_cw[0]) < 0.0);
+        // The hole is outside the region, the ring around it inside.
+        assert!(!hits(region, LatitudeLongitude::new(49.75, 6.65)));
+        assert!(hits(region, LatitudeLongitude::new(49.72, 6.65)));
+        assert!(hits(region, region.get_center()));
+    }
+
+    #[test]
+    fn polygon_keeps_a_hand_placed_centre() {
+        let mut system = RegionSystem::default();
+        let market = LatitudeLongitude::new(49.71, 6.65);
+        let shape = RegionShape::Polygon {
+            exterior: ring(&U_SHAPE),
+            holes: vec![],
+            center: Some(market),
+        };
+        let key = system.add_region(shape, STYLE, None).expect("a valid U");
+        assert_eq!(system.center(key), Ok(market));
+    }
+
+    #[test]
+    fn broken_polygons_give_no_region() {
+        let mut system = RegionSystem::default();
+        let square = [(49.70, 6.60), (49.70, 6.70), (49.80, 6.70), (49.80, 6.60)];
+        let degenerate = [
+            polygon(&[(49.70, 6.60), (49.80, 6.70)], &[]),
+            polygon(&[(49.70, 6.60), (49.75, 6.65), (49.80, 6.70)], &[]),
+            polygon(&square, &[&[(49.74, 6.64), (49.76, 6.66)]]),
+        ];
+        for shape in degenerate {
+            assert_eq!(
+                system.add_region(shape, STYLE, None),
+                Err(RegionError::DegenerateShape)
+            );
+        }
+        let invalid = [
+            // A bow tie crosses itself; a lopsided one, a symmetric one has no area
+            // in sum and counts as degenerate.
+            polygon(
+                &[(49.70, 6.60), (49.80, 6.70), (49.70, 6.70), (49.75, 6.60)],
+                &[],
+            ),
+            // A hole reaching outside.
+            polygon(
+                &square,
+                &[&[(49.75, 6.65), (49.75, 6.75), (49.78, 6.75), (49.78, 6.65)]],
+            ),
+            polygon(&[(49.70, 6.60), (49.70, f64::NAN), (49.80, 6.70)], &[]),
+        ];
+        for shape in invalid {
+            assert_eq!(
+                system.add_region(shape, STYLE, None),
+                Err(RegionError::InvalidShape)
+            );
+        }
+        assert!(system.region_collection.is_empty());
     }
 
     #[test]

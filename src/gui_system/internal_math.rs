@@ -460,11 +460,18 @@ impl DrawingPositionConverter {
         get_scaling_factor(self.zoom()) * self.transform_scaling
     }
 
-    /// Checks of a mercator rectangle handed over is actually visible by the inner drawing rectangle.
-    pub fn is_mercator_visible(&self, mercator_rect: &MercatorRectangle) -> bool {
+    /// Checks of a mercator rectangle handed over is actually visible by the inner
+    /// drawing rectangle, when drawn `pixel_offset` away from where it lies, see
+    /// `Annotation::pixel_offset`.
+    pub fn is_mercator_visible(
+        &self,
+        mercator_rect: &MercatorRectangle,
+        pixel_offset: Vector,
+    ) -> bool {
         let boundary = TopLeftBottomRight::from(mercator_rect);
-        let top_left = self.get_unclipped_drawing_position(boundary.top_left);
-        let bottom_right = self.get_unclipped_drawing_position(boundary.bottom_right);
+        let shift = Vector::new(pixel_offset.x as f64, pixel_offset.y as f64);
+        let top_left = self.get_unclipped_drawing_position(boundary.top_left) + shift;
+        let bottom_right = self.get_unclipped_drawing_position(boundary.bottom_right) + shift;
         // Drawing positions are relative to the widget, so the test runs against
         // 0..drawing_size, not against the widget bounds in the window. Kept in f64,
         // at high zoom the corners of a long track are millions of pixels away.
@@ -614,24 +621,28 @@ mod tests {
         let point_rect =
             |position, padding| MercatorRectangle::create_from_position(position, padding);
 
-        assert!(converter.is_mercator_visible(&point_rect(focus, 0.0)));
-        assert!(converter.is_mercator_visible(&point_rect(at_pixel(5.0, 5.0), 0.0)));
+        assert!(converter.is_mercator_visible(&point_rect(focus, 0.0), Vector::ZERO));
+        assert!(converter.is_mercator_visible(&point_rect(at_pixel(5.0, 5.0), 0.0), Vector::ZERO));
         // Left of the widget, where the old test against the window bounds failed.
-        assert!(!converter.is_mercator_visible(&point_rect(at_pixel(-20.0, 150.0), 0.0)));
-        assert!(converter.is_mercator_visible(&point_rect(at_pixel(-20.0, 150.0), 30.0)));
+        assert!(
+            !converter.is_mercator_visible(&point_rect(at_pixel(-20.0, 150.0), 0.0), Vector::ZERO)
+        );
+        assert!(
+            converter.is_mercator_visible(&point_rect(at_pixel(-20.0, 150.0), 30.0), Vector::ZERO)
+        );
         // A track crossing the whole view with both ends far outside.
         let track = MercatorRectangle::create_from_position_array(
             [at_pixel(-1e6, 150.0), at_pixel(1e6, 160.0)].into_iter(),
             0.0,
         )
         .unwrap();
-        assert!(converter.is_mercator_visible(&track));
+        assert!(converter.is_mercator_visible(&track, Vector::ZERO));
         let below = MercatorRectangle::create_from_position_array(
             [at_pixel(-1e6, 400.0), at_pixel(1e6, 420.0)].into_iter(),
             0.0,
         )
         .unwrap();
-        assert!(!converter.is_mercator_visible(&below));
+        assert!(!converter.is_mercator_visible(&below, Vector::ZERO));
     }
 
     #[test]

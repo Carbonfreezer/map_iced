@@ -3,7 +3,8 @@
 //! centre.
 //!
 //! During a soft focus an arrow does not vanish when its annotation comes into view,
-//! it attaches to the symbol instead and stays until the animation is over.
+//! it attaches to the symbol instead and stays until the animation is over. A flag
+//! that stays when visible keeps the attached arrow for good.
 
 use crate::annotation_system::annotation_support::AnnotationKey;
 use iced::advanced::graphics::geometry::Frame;
@@ -15,6 +16,10 @@ const EDGE_INSET: f32 = 2.0;
 
 /// The gap between the tip of an attached arrow and the symbol it points at.
 const SYMBOL_GAP: f32 = 2.0;
+
+/// The direction of an attached arrow without one carried over: it sits above the
+/// symbol and points down.
+pub(crate) const DEFAULT_ATTACHED_DIRECTION: Vector = Vector::new(0.0, 1.0);
 
 /// Length of the arrow from tip to base.
 const ARROW_LENGTH: f32 = 18.0;

@@ -298,6 +298,9 @@ impl MapWidgetSystem {
     /// ```
     pub fn waypoints_mut(&mut self) -> &mut WaypointSystem {
         self.reset_all_widgets();
+        // Releases the way points whose anchor region or path has been deleted, so
+        // that `set_anchor` judges by the anchors that still exist.
+        self.annotation_system.resolve_anchors();
         self.annotation_system.waypoint_system()
     }
 
@@ -499,13 +502,17 @@ impl MapWidgetSystem {
         let tiles = self.tile_cache.get_all_images_for_client(client_id);
         self.widget_collection[client_id as usize].set_drawing_tiles(tiles);
 
+        self.annotation_system.resolve_anchors();
         let converter = self.widget_collection[client_id as usize]
             .position_converter()
             .expect("Just applied focal point, position converted should exist.");
         let render_points = HashmapStable::new(
             self.annotation_system
                 .get_complete_render_list()
-                .filter(|(_, annotation)| converter.is_mercator_visible(annotation.cull_bounds()))
+                .filter(|(_, annotation)| {
+                    converter
+                        .is_mercator_visible(annotation.cull_bounds(), annotation.pixel_offset())
+                })
                 .map(|(key, annotation)| (key, annotation.clone_box())),
         );
         let flagged_points = HashmapStable::new(
@@ -741,7 +748,8 @@ impl MapWidgetSystem {
     /// The focus target for the annotation `key`, to hand to [`Self::jump_to`] or
     /// [`Self::animate_to`]. An annotation with an extent, like a region, is fitted to
     /// cover the share `fill` of the widget's width or height, [`Self::DEFAULT_FOCUS_FILL`]
-    /// if `None`; a way point becomes its position and `fill` is ignored.
+    /// if `None`; a way point becomes its position, or the centre of its anchor if
+    /// anchored, and `fill` is ignored.
     /// [`AnnotationError::KeyNotContained`] if there is no such annotation.
     ///
     /// # Example
@@ -775,14 +783,14 @@ impl MapWidgetSystem {
         fill: Option<f32>,
     ) -> Result<FocusTarget, AnnotationError> {
         let fill = fill.unwrap_or(Self::DEFAULT_FOCUS_FILL);
-        self.annotation_system
-            .get_specific_element(key)
-            .map(|annotation| annotation.focus_target(fill))
+        self.annotation_system.focus_target(key, fill)
     }
 
     /// The point the annotation `key` stands for, the one its direction arrow points
     /// at: the position of a way point, the centre of a circle, the apex of a sector,
-    /// the centre of the bounds of a convex hull.
+    /// the centre of the bounds of a convex hull, a point inside a polygon. For an
+    /// anchored way point it is the centre of its anchor; its arrow points at its
+    /// symbol on the spoke.
     /// [`AnnotationError::KeyNotContained`] if there is no such annotation.
     ///
     /// # Example
@@ -808,9 +816,7 @@ impl MapWidgetSystem {
     /// assert_eq!(system.center(key.into()), Ok(apex));
     /// ```
     pub fn center(&self, key: AnnotationKey) -> Result<LatitudeLongitude, AnnotationError> {
-        self.annotation_system
-            .get_specific_element(key)
-            .map(|annotation| annotation.get_center())
+        self.annotation_system.center(key)
     }
 
     /// The canvas stack for one widget. Returns an `Element`, because the map tiles

@@ -395,7 +395,8 @@ impl PathSystem {
     }
 
     /// Flags the path, or takes the flag away with `None`. A flagged path gets an
-    /// arrow on the edge of every widget it is off screen in, pointing at its centre.
+    /// arrow on the edge of every widget it is off screen in, pointing at its centre; with
+    /// [`DirectionFlag::stay_when_visible`] the arrow stays at the centre while it is in view.
     ///
     /// # Example
     /// ```
@@ -406,7 +407,7 @@ impl PathSystem {
     /// let mut system = PathSystem::default();
     /// let track = vec![LatitudeLongitude::new(49.75, 6.63), LatitudeLongitude::new(49.76, 6.64)];
     /// let key = system.add_path(track, Color::BLACK, None).expect("two positions");
-    /// let flag = DirectionFlag { color: Color::from_rgb(1.0, 0.0, 0.0), priority: 3 };
+    /// let flag = DirectionFlag::new(Color::from_rgb(1.0, 0.0, 0.0), 3);
     /// assert!(system.set_flag(key, Some(flag)).is_ok());
     /// ```
     pub fn set_flag(&mut self, key: PathKey, flag: Option<DirectionFlag>) -> Result<(), PathError> {

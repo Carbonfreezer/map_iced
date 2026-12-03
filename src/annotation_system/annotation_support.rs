@@ -6,8 +6,8 @@ use crate::annotation_system::waypoint_system::WaypointKey;
 use crate::gui_system::internal_math::MercatorPoint;
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
 use crate::gui_system::map_widget::focus::FocusTarget;
-use iced::Color;
 use iced::advanced::image::Handle;
+use iced::{Color, Vector};
 use std::fmt::Debug;
 
 /// Indicates where a  label should be positioned.
@@ -27,7 +27,8 @@ pub(crate) trait Annotation: Debug {
     fn cull_bounds(&self) -> &MercatorRectangle;
     /// The point the annotation stands for: direction arrows point at it and
     /// [`MapWidgetSystem::center`] reports it. By default the centre of the cull
-    /// bounds, which for a way point is its position.
+    /// bounds, which for a way point is its position, or the centre of its anchor
+    /// for an anchored one, see [`Self::pixel_offset`].
     ///
     /// [`MapWidgetSystem::center`]: crate::gui_system::map_widget_system::MapWidgetSystem::center
     fn get_center(&self) -> LatitudeLongitude {
@@ -53,6 +54,17 @@ pub(crate) trait Annotation: Debug {
     fn closest_point(&self, position: MercatorPoint) -> ClosestPoint;
     /// Gets the anchor position of the label.
     fn label_anchor(&self, cursor: LatitudeLongitude) -> LabelPosition;
+    /// How far in pixels the annotation is drawn away from where [`Self::get_center`]
+    /// lies on screen, the same at every zoom level. Only an anchored way point has
+    /// one: it stands on a spoke around its anchor. The widget shifts everything by
+    /// it: the culling, the hit test, the symbol, the label and the arrow.
+    fn pixel_offset(&self) -> Vector {
+        Vector::ZERO
+    }
+    /// The short text drawn at the corner of a way point symbol, if any.
+    fn badge(&self) -> Option<&str> {
+        None
+    }
     /// The direction arrow, if the annotation is flagged.
     fn get_flag(&self) -> Option<DirectionFlag>;
     /// This method returns all information to render the specific object.
@@ -113,6 +125,8 @@ pub(crate) struct RenderingClosedShape {
     /// The positions in latitude longitude, counter-clockwise with longitude as x and
     /// latitude as y. The ring is open, the last point gets connected to the first one.
     pub(crate) positions_ccw: Vec<LatitudeLongitude>,
+    /// The holes cut out of it, open rings like the outer one but clockwise.
+    pub(crate) holes_cw: Vec<Vec<LatitudeLongitude>>,
     /// The color we use to fill the core.
     pub(crate) core_color: Color,
     /// The color we use for the border Color.
@@ -281,14 +295,59 @@ impl MercatorRectangle {
     }
 }
 
-/// How the direction arrow of a flagged annotation component looks.
+/// How the direction arrow of a flagged annotation component looks and behaves.
+/// Built with [`DirectionFlag::new`]; further fields may come without a breaking
+/// release, so the fields are set on the built flag.
+///
+/// # Example
+/// ```
+/// use iced::Color;
+/// use map_iced::annotation_system::annotation_support::DirectionFlag;
+/// // The destination of a selected unit: the arrow stays while it is in view.
+/// const DESTINATION: DirectionFlag =
+///     DirectionFlag::new(Color::from_rgb(0.0, 0.8, 0.0), 2).with_stay_when_visible(true);
+/// assert!(DESTINATION.stay_when_visible);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct DirectionFlag {
     /// The fill colour of the arrow.
     pub color: Color,
     /// Where several arrows overlap, the higher priority is drawn on top and wins
     /// the click. They are not spread apart, that would bend their direction.
     pub priority: u8,
+    /// Whether the arrow stays while the annotation is in view. Off screen the arrow
+    /// sits on the edge of the widget in any case. In view it vanishes by default,
+    /// apart from during a soft focus; with this set it stays attached to the
+    /// annotation's symbol, keeping the direction it came in with from the edge, or
+    /// above the symbol pointing down if the annotation was in view all along.
+    pub stay_when_visible: bool,
+}
+
+impl DirectionFlag {
+    /// A flag with the arrow in `color` and the `priority` among overlapping arrows,
+    /// vanishing while the annotation is in view.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::annotation_support::DirectionFlag;
+    /// let flag = DirectionFlag::new(Color::from_rgb(1.0, 0.0, 0.0), 3);
+    /// assert!(!flag.stay_when_visible);
+    /// ```
+    pub const fn new(color: Color, priority: u8) -> Self {
+        Self {
+            color,
+            priority,
+            stay_when_visible: false,
+        }
+    }
+
+    /// The flag with [`Self::stay_when_visible`] set to `stay`, usable in a `const`.
+    pub const fn with_stay_when_visible(mut self, stay: bool) -> Self {
+        self.stay_when_visible = stay;
+        self
+    }
 }
 
 #[cfg(test)]

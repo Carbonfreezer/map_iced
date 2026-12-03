@@ -7,18 +7,25 @@
 //! and the right one with the soft, animated focus. Mertert lies outside the start
 //! view but close enough to be reached by a pan, Köln and Montréal need a zoom out.
 //! A flagged way point gets a direction arrow while off screen; clicking it focuses
-//! all maps, just like the focus button.
+//! all maps, just like the focus button. With "Stay" checked, the arrow also stays
+//! while the way point is in view, attached to its symbol.
+//!
+//! The depot at the Porta Nigra shows how many cars rest there as a badge. Dispatched
+//! cars work around it, each on a spoke of its own; a returned car leaves a gap that
+//! the next dispatched one fills, the others do not move.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{button, checkbox, column, container, row, text};
 use iced::{Alignment, Color, Element, Fill, FillPortion, Size, Task, Theme};
 use map_iced::annotation_system::annotation_support::{AnnotationKey, DirectionFlag};
+use map_iced::annotation_system::waypoint_system::WaypointKey;
 use map_iced::annotation_system::waypoint_system::WaypointSymbol;
 use map_iced::gui_system::LatitudeLongitude;
 use map_iced::gui_system::map_widget_system::{
     FocusTarget, MapEvent, MapWidgetMessage, MapWidgetSystem,
 };
 use map_iced::gui_system::tile_cache_construction::TileCacheConfig;
+use std::collections::VecDeque;
 
 /// The configuration data to load.
 const CONFIG_DATA: &str = include_str!("assets/osm.json");
@@ -27,18 +34,12 @@ const CONFIG_DATA: &str = include_str!("assets/osm.json");
 const ICON_DATA: &[u8] = include_bytes!("assets/Icon.png");
 
 /// The direction arrow of a flagged way point.
-const FLAG: DirectionFlag = DirectionFlag {
-    color: Color::from_rgb(0.95, 0.6, 0.1),
-    priority: 0,
-};
+const FLAG: DirectionFlag = DirectionFlag::new(Color::from_rgb(0.95, 0.6, 0.1), 0);
 
 /// The direction arrow of the one urgent way point. Seen from Montréal, Köln lies in
 /// the same direction as the points in Trier, and its arrow stays on top although
 /// it is not the nearest.
-const URGENT_FLAG: DirectionFlag = DirectionFlag {
-    color: Color::from_rgb(0.9, 0.15, 0.15),
-    priority: 1,
-};
+const URGENT_FLAG: DirectionFlag = DirectionFlag::new(Color::from_rgb(0.9, 0.15, 0.15), 1);
 
 /// The way points this application offers, around the focal point the widgets start at,
 /// with the flag each one gets. The last three lie further away, to try the focus with.
@@ -54,6 +55,27 @@ const CATALOGUE: [(&str, f64, f64, DirectionFlag); 9] = [
     ("User defined", 49.754, 6.63, FLAG),
 ];
 
+/// Where the depot lies, at the Porta Nigra.
+const DEPOT_POSITION: LatitudeLongitude = LatitudeLongitude::new(49.7597, 6.6439);
+
+/// How many cars rest in the depot at the start.
+const DEPOT_CARS: u32 = 12;
+
+/// The colour of the depot cross.
+const DEPOT_COLOR: Color = Color::from_rgb(0.2, 0.2, 0.8);
+
+/// The colour of a working car.
+const CAR_COLOR: Color = Color::from_rgb(0.1, 0.6, 0.1);
+
+/// The depot: an anchor with a badge for the resting cars and the working cars
+/// around it.
+struct Depot {
+    key: WaypointKey,
+    resting: u32,
+    /// The working cars, the longest working first.
+    working: VecDeque<WaypointKey>,
+}
+
 /// One row of the list. It carries the key for as long as the way point is
 /// registered with the map system, which is also what the checkbox shows.
 struct WaypointEntry {
@@ -64,6 +86,9 @@ struct WaypointEntry {
     flag: DirectionFlag,
     /// Whether the way point is flagged, i.e. gets a direction arrow while off screen.
     flagged: bool,
+    /// Whether the arrow stays while the way point is in view. A preference of the
+    /// row, kept when the way point is taken out and registered again.
+    stay: bool,
 }
 
 struct WaypointApplication {
@@ -73,6 +98,7 @@ struct WaypointApplication {
     /// The way point last picked on one of the maps. The map system reports a pick
     /// and then forgets about it, so holding on to it is our business.
     selected: Option<AnnotationKey>,
+    depot: Depot,
 }
 
 /// The overall message system in this application.
@@ -86,6 +112,12 @@ enum Message {
     Focus(usize),
     /// Flag or unflag the way point of the given list row.
     Flagged(usize, bool),
+    /// Let the arrow of the given list row stay while the way point is in view, or not.
+    Stay(usize, bool),
+    /// Send a resting car out to work at the depot.
+    Dispatch,
+    /// Bring the longest working car back to rest.
+    Return,
 }
 
 impl WaypointApplication {
@@ -115,18 +147,36 @@ impl WaypointApplication {
                 key: None,
                 flag: *flag,
                 flagged: false,
+                stay: false,
             })
             .collect();
-
-        (
-            Self {
-                widget_system,
-                widget_ids,
-                entries,
-                selected: None,
+        let depot_key = widget_system.waypoints_mut().add_way_point(
+            WaypointSymbol::cross(DEPOT_COLOR),
+            DEPOT_POSITION,
+            Some("Depot".to_string()),
+        );
+        let mut application = Self {
+            widget_system,
+            widget_ids,
+            entries,
+            selected: None,
+            depot: Depot {
+                key: depot_key,
+                resting: DEPOT_CARS,
+                working: VecDeque::new(),
             },
-            task.map(Message::Widget),
-        )
+        };
+        application.update_depot_badge();
+        (application, task.map(Message::Widget))
+    }
+
+    /// Shows the number of resting cars on the depot, nothing if none rests.
+    fn update_depot_badge(&mut self) {
+        let badge = (self.depot.resting > 0).then(|| format!("×{}", self.depot.resting));
+        self.widget_system
+            .waypoints_mut()
+            .set_badge(self.depot.key, badge)
+            .expect("the depot stays");
     }
 
     fn update(&mut self, message: Message) {
@@ -217,26 +267,72 @@ impl WaypointApplication {
             }
 
             Message::Flagged(index, flagged) => {
-                let Some((key, flag)) = self
-                    .entries
-                    .get(index)
-                    .and_then(|entry| Some((entry.key?, entry.flag)))
-                else {
+                let Some(entry) = self.entries.get_mut(index) else {
                     return;
                 };
-                match key {
-                    AnnotationKey::Waypoint(key) => {
-                        self.widget_system
-                            .waypoints_mut()
-                            .set_flag(key, flagged.then_some(flag))
-                            .expect("Should be present");
-                    }
-                    // This example registers no regions or paths.
-                    AnnotationKey::Region(_) | AnnotationKey::Path(_) => {}
+                entry.flagged = flagged;
+                self.apply_flag(index);
+            }
+
+            Message::Stay(index, stay) => {
+                let Some(entry) = self.entries.get_mut(index) else {
+                    return;
+                };
+                entry.stay = stay;
+                self.apply_flag(index);
+            }
+
+            Message::Dispatch => {
+                if self.depot.resting == 0 {
+                    return;
                 }
-                self.entries[index].flagged = flagged;
+                let waypoints = self.widget_system.waypoints_mut();
+                // The own position does not matter while the car is anchored.
+                let car = waypoints.add_way_point(
+                    WaypointSymbol::cross(CAR_COLOR),
+                    DEPOT_POSITION,
+                    Some("Car at work".to_string()),
+                );
+                waypoints
+                    .set_anchor(car, Some(self.depot.key.into()))
+                    .expect("the depot is a free anchor");
+                self.depot.working.push_back(car);
+                self.depot.resting -= 1;
+                self.update_depot_badge();
+            }
+
+            Message::Return => {
+                let Some(car) = self.depot.working.pop_front() else {
+                    return;
+                };
+                self.widget_system
+                    .waypoints_mut()
+                    .delete_waypoint(car)
+                    .expect("the car was working");
+                if self.selected == Some(car.into()) {
+                    self.selected = None;
+                }
+                self.depot.resting += 1;
+                self.update_depot_badge();
             }
         }
+    }
+
+    /// Hands the flag of the given list row to the map system as the row's
+    /// checkboxes say. A row that is not registered has nothing to flag.
+    fn apply_flag(&mut self, index: usize) {
+        let entry = &self.entries[index];
+        let Some(AnnotationKey::Waypoint(key)) = entry.key else {
+            // Not registered, or a region or path, which this example has none of.
+            return;
+        };
+        let flag = entry
+            .flagged
+            .then_some(entry.flag.with_stay_when_visible(entry.stay));
+        self.widget_system
+            .waypoints_mut()
+            .set_flag(key, flag)
+            .expect("Should be present");
     }
 
     /// Moves all maps to `target`: the left map jumps, the right one animates. For a
@@ -290,12 +386,16 @@ impl WaypointApplication {
                 .map(|_| move |flagged| Message::Flagged(index, flagged)),
         );
 
+        let stay = checkbox(entry.stay)
+            .label("Stay")
+            .on_toggle(move |stay| Message::Stay(index, stay));
+
         let toggle = checkbox(entry.key.is_some())
             .on_toggle(move |checked| Message::Toggled(index, checked));
 
         let focus = button(text("Focus")).on_press(Message::Focus(index));
 
-        row![label, focus, flag, toggle]
+        row![label, focus, flag, stay, toggle]
             .align_y(Alignment::Center)
             .spacing(10)
             .into()
@@ -316,7 +416,18 @@ impl WaypointApplication {
                 list.push(self.waypoint_row(index, entry))
             });
 
-        column![head_container, list]
+        let depot = row![
+            text(format!("Depot: {} working", self.depot.working.len())).width(Fill),
+            button(text("Dispatch"))
+                .on_press_maybe((self.depot.resting > 0).then_some(Message::Dispatch)),
+            button(text("Return"))
+                .on_press_maybe((!self.depot.working.is_empty()).then_some(Message::Return)),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(10);
+
+        column![head_container, list, depot]
+            .spacing(10)
             .padding(10)
             .width(FillPortion(1))
             .height(Fill)
@@ -342,8 +453,8 @@ pub fn main() -> iced::Result {
     .theme(Theme::TokyoNight)
     .centered()
     .window_size(Size {
-        width: 512.0 * 3.0,
-        height: 512.0,
+        width: 512.0 * 3.0 + 20.0,
+        height: 512.0 + 100.0,
     })
     .run()
 }

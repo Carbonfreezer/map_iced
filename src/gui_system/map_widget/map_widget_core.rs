@@ -9,8 +9,10 @@ use crate::gui_system::high_level_tile_cache::TilesToDraw;
 use crate::gui_system::internal_math::{
     BoundingRectangle, DrawingPositionConverter, RectConversionError, TILE_SIZE_PIXEL,
 };
+use crate::gui_system::latitude_longitude::LatitudeLongitude;
 use crate::gui_system::map_widget::direction_arrow::{
-    PlacedArrow, arrow_hit, attached_arrow, draw_arrow, radar_arrow, symbol_visible,
+    DEFAULT_ATTACHED_DIRECTION, PlacedArrow, arrow_hit, attached_arrow, draw_arrow, radar_arrow,
+    symbol_visible,
 };
 use crate::gui_system::map_widget::focus::{FocalPoint, FocusRequest, FocusTarget, resolve_target};
 use crate::gui_system::map_widget::focus_animation::FocusAnimation;
@@ -23,9 +25,10 @@ use crate::gui_system::map_widget::map_widget_support::{
 use crate::gui_system::map_widget::scale_bar::{draw_scale_bar, scale_bar};
 use iced::advanced::graphics::geometry::Frame;
 use iced::advanced::image::Image;
+use iced::advanced::text;
 use iced::widget::Action;
 use iced::widget::canvas::{Cache, Geometry, LineCap, LineJoin, Path, Stroke, Text, stroke};
-use iced::{Point, Rectangle, Renderer, Size, Vector};
+use iced::{Color, Point, Rectangle, Renderer, Size, Vector, alignment};
 use std::time::Instant;
 
 /// Horizontal gap between a way point symbol and its hover description.
@@ -33,6 +36,21 @@ const DESCRIPTION_GAP: f32 = 4.0;
 
 /// The stroke width of a path in pixels.
 const PATH_WIDTH: f32 = 3.0;
+
+/// The stroke width of the line from an anchor to an anchored way point.
+const SPOKE_WIDTH: f32 = 1.5;
+
+/// The colour of the line from an anchor to an anchored way point.
+const SPOKE_COLOR: Color = Color::from_rgba(0.1, 0.1, 0.1, 0.8);
+
+/// The font size of a badge as share of the half symbol size.
+const BADGE_FONT_SHARE: f32 = 0.9;
+
+/// The background of a badge.
+const BADGE_BACKGROUND: Color = Color::from_rgba(0.1, 0.1, 0.1, 0.9);
+
+/// The text colour of a badge.
+const BADGE_TEXT_COLOR: Color = Color::WHITE;
 
 /// The widget used for rendering a tile.
 pub(crate) struct MapWidget {
@@ -270,6 +288,8 @@ impl MapWidget {
     /// attached to its symbol and with the direction frozen, until the animation is
     /// over. Otherwise the arrow would vanish halfway through the move, and taking
     /// the direction from the centre would spin it once the centre reaches the target.
+    /// A flag that stays when visible keeps that attached arrow for good, or gets one
+    /// pointing down from above if it had none.
     fn place_arrows(&mut self, flagged: HashmapStable) {
         let Some(converter) = &self.position_converter else {
             self.arrows.clear();
@@ -284,14 +304,24 @@ impl MapWidget {
             .get_iterator()
             .filter_map(|(key, annotation)| {
                 let flag = annotation.get_flag()?;
-                let target = converter.get_unclipped_drawing_position(annotation.get_center());
+                let offset = annotation.pixel_offset();
+                let target = converter.get_unclipped_drawing_position(annotation.get_center())
+                    + Vector::new(offset.x as f64, offset.y as f64);
                 let distance = (target.x - centre.x).hypot(target.y - centre.y);
                 let padding = annotation.cull_bounds().pixel_padding();
                 let placement = if !symbol_visible(size, target, padding as f64) {
                     radar_arrow(size, target)?
-                } else if animating {
-                    let carried = previous.iter().find(|arrow| arrow.key == key)?;
-                    attached_arrow(target, carried.placement.direction, padding)
+                } else if animating || flag.stay_when_visible {
+                    let carried = previous
+                        .iter()
+                        .find(|arrow| arrow.key == key)
+                        .map(|arrow| arrow.placement.direction);
+                    let direction = match carried {
+                        Some(direction) => direction,
+                        None if flag.stay_when_visible => DEFAULT_ATTACHED_DIRECTION,
+                        None => return None,
+                    };
+                    attached_arrow(target, direction, padding)
                 } else {
                     return None;
                 };
@@ -377,14 +407,16 @@ impl MapWidget {
 
     /// Looks if we have an annotation at the indicated position, the topmost one first.
     /// The cull bounds are the coarse test, the closest point of the annotation within
-    /// their pixel padding the fine one.
+    /// their pixel padding the fine one. Both run where the annotation is drawn, see
+    /// [`Annotation::pixel_offset`].
     pub(crate) fn annotation_at(&self, position: Point) -> Option<AnnotationKey> {
         let converter = self.position_converter.as_ref()?;
-        let mercator = converter.get_mercator_for_pixel_point(position);
         self.annotation_info
             .get_iterator()
             .rev()
             .find(|(_, annotation)| {
+                let position = position - annotation.pixel_offset();
+                let mercator = converter.get_mercator_for_pixel_point(position);
                 let bounds = annotation.cull_bounds();
                 converter.is_pixel_point_in_mercator(position, bounds)
                     && match annotation.closest_point(mercator) {
@@ -416,8 +448,12 @@ impl MapWidget {
         })
     }
 
-    /// The annotation symbols. Cached, because they only change with the annotation
-    /// snapshot or the focal point, never with the cursor.
+    /// The annotations and the direction arrows. Cached, because they only change
+    /// with the annotation snapshot or the focal point, never with the cursor.
+    ///
+    /// Drawn in the order of the snapshot, regions and paths below the way points;
+    /// the spoke lines of anchored way points go in between, so they run under every
+    /// symbol, the anchor's included.
     pub(crate) fn draw_annotation_symbols(
         &self,
         renderer: &Renderer,
@@ -428,101 +464,21 @@ impl MapWidget {
                 let Some(converter) = &self.position_converter else {
                     return;
                 };
-                for (_, annotation) in self.annotation_info.get_iterator() {
-                    let draw_pos = converter.get_drawing_position(annotation.get_center());
-                    let padding = annotation.cull_bounds().pixel_padding();
-                    match annotation.get_render_information() {
-                        RenderingInformation::Image(handle) => {
-                            // Centred on the position, with the same extent as the cross.
-                            frame.draw_image(
-                                Rectangle {
-                                    x: draw_pos.x - padding,
-                                    y: draw_pos.y - padding,
-                                    width: padding * 2.0,
-                                    height: padding * 2.0,
-                                },
-                                Image::new(handle.clone()),
-                            );
-                        }
-                        RenderingInformation::Cross(color) => {
-                            let mut draw_cross = |stroke: Stroke| {
-                                frame.stroke(
-                                    &Path::line(
-                                        Point::new(-padding, -padding) + draw_pos,
-                                        Point::new(padding, padding) + draw_pos,
-                                    ),
-                                    stroke,
-                                );
-                                frame.stroke(
-                                    &Path::line(
-                                        Point::new(-padding, padding) + draw_pos,
-                                        Point::new(padding, -padding) + draw_pos,
-                                    ),
-                                    stroke,
-                                )
-                            };
-                            draw_cross(Stroke {
-                                width: 4.0,
-                                style: stroke::Style::Solid(HALO_COLOR),
-                                ..Stroke::default()
-                            });
-                            draw_cross(Stroke {
-                                width: 2.0,
-                                style: stroke::Style::Solid(color),
-                                ..Stroke::default()
-                            });
-                        }
-                        RenderingInformation::Polygon(poly_info) => {
-                            let mut drawing_points = poly_info.positions_ccw.iter().map(|point| {
-                                let pos = converter.get_drawing_position(*point);
-                                Point::new(pos.x, pos.y)
-                            });
-                            let Some(first_point) = drawing_points.next() else {
-                                continue;
-                            };
-                            let outline = Path::new(|builder| {
-                                builder.move_to(first_point);
-                                for point in drawing_points {
-                                    builder.line_to(point);
-                                }
-                                builder.close();
-                            });
-                            frame.fill(&outline, poly_info.core_color);
-                            frame.stroke(
-                                &outline,
-                                Stroke {
-                                    width: 1.5,
-                                    style: stroke::Style::Solid(poly_info.border_color),
-                                    ..Stroke::default()
-                                },
-                            );
-                        }
-                        RenderingInformation::Line { positions, color } => {
-                            let mut drawing_points = positions.iter().map(|point| {
-                                let pos = converter.get_drawing_position(*point);
-                                Point::new(pos.x, pos.y)
-                            });
-                            let Some(first_point) = drawing_points.next() else {
-                                continue;
-                            };
-                            let line = Path::new(|builder| {
-                                builder.move_to(first_point);
-                                for point in drawing_points {
-                                    builder.line_to(point);
-                                }
-                            });
-                            frame.stroke(
-                                &line,
-                                Stroke {
-                                    width: PATH_WIDTH,
-                                    style: stroke::Style::Solid(color),
-                                    line_cap: LineCap::Round,
-                                    line_join: LineJoin::Round,
-                                    ..Stroke::default()
-                                },
-                            );
-                        }
-                    }
+                let is_symbol = |annotation: &dyn Annotation| {
+                    matches!(
+                        annotation.get_render_information(),
+                        RenderingInformation::Image(_) | RenderingInformation::Cross(_)
+                    )
+                };
+                let annotations = || self.annotation_info.get_iterator().map(|(_, a)| a);
+                for annotation in annotations().filter(|a| !is_symbol(*a)) {
+                    draw_shape(frame, converter, annotation);
+                }
+                for annotation in annotations() {
+                    draw_spoke(frame, converter, annotation);
+                }
+                for annotation in annotations().filter(|a| is_symbol(*a)) {
+                    draw_symbol(frame, converter, annotation);
                 }
 
                 for arrow in &self.arrows {
@@ -550,7 +506,8 @@ impl MapWidget {
                 cursor.map(|x| converter.get_latitude_longitude_for_pixel_point(x))
             && let Some(description) = annotation.description(cursor_pos)
         {
-            let label_pos = converter.get_drawing_position(target.anchor);
+            let label_pos =
+                converter.get_drawing_position(target.anchor) + annotation.pixel_offset();
             let padding = annotation.cull_bounds().pixel_padding();
             fill_text_with_halo(
                 &mut frame,
@@ -590,6 +547,191 @@ impl MapWidget {
             }
         })
     }
+}
+
+/// Draws a region or a path; symbols are left to [`draw_symbol`].
+fn draw_shape(
+    frame: &mut Frame<Renderer>,
+    converter: &DrawingPositionConverter,
+    annotation: &dyn Annotation,
+) {
+    let to_point = |position: &LatitudeLongitude| {
+        let pos = converter.get_drawing_position(*position);
+        Point::new(pos.x, pos.y)
+    };
+    match annotation.get_render_information() {
+        RenderingInformation::Polygon(poly_info) => {
+            // One sub-path per ring, the holes run the other way round, so the
+            // non-zero rule leaves them empty.
+            let outline = Path::new(|builder| {
+                for ring in std::iter::once(&poly_info.positions_ccw).chain(&poly_info.holes_cw) {
+                    let mut drawing_points = ring.iter().map(to_point);
+                    let Some(first_point) = drawing_points.next() else {
+                        continue;
+                    };
+                    builder.move_to(first_point);
+                    for point in drawing_points {
+                        builder.line_to(point);
+                    }
+                    builder.close();
+                }
+            });
+            frame.fill(&outline, poly_info.core_color);
+            frame.stroke(
+                &outline,
+                Stroke {
+                    width: 1.5,
+                    style: stroke::Style::Solid(poly_info.border_color),
+                    ..Stroke::default()
+                },
+            );
+        }
+        RenderingInformation::Line { positions, color } => {
+            let mut drawing_points = positions.iter().map(to_point);
+            let Some(first_point) = drawing_points.next() else {
+                return;
+            };
+            let line = Path::new(|builder| {
+                builder.move_to(first_point);
+                for point in drawing_points {
+                    builder.line_to(point);
+                }
+            });
+            frame.stroke(
+                &line,
+                Stroke {
+                    width: PATH_WIDTH,
+                    style: stroke::Style::Solid(color),
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                },
+            );
+        }
+        RenderingInformation::Image(_) | RenderingInformation::Cross(_) => {}
+    }
+}
+
+/// Draws the line from the anchor to an anchored way point, see
+/// [`Annotation::pixel_offset`]. It ends at the edge of the symbol, so it does not
+/// show through a cross.
+fn draw_spoke(
+    frame: &mut Frame<Renderer>,
+    converter: &DrawingPositionConverter,
+    annotation: &dyn Annotation,
+) {
+    let offset = annotation.pixel_offset();
+    let length = offset.x.hypot(offset.y);
+    let padding = annotation.cull_bounds().pixel_padding();
+    if length <= padding {
+        return;
+    }
+    let anchor = Point::ORIGIN + converter.get_drawing_position(annotation.get_center());
+    let end = anchor + offset * (1.0 - padding / length);
+    let line = Path::line(anchor, end);
+    for (width, color) in [(SPOKE_WIDTH + 2.0, HALO_COLOR), (SPOKE_WIDTH, SPOKE_COLOR)] {
+        frame.stroke(
+            &line,
+            Stroke {
+                width,
+                style: stroke::Style::Solid(color),
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            },
+        );
+    }
+}
+
+/// Draws a way point symbol where it stands, with its badge.
+fn draw_symbol(
+    frame: &mut Frame<Renderer>,
+    converter: &DrawingPositionConverter,
+    annotation: &dyn Annotation,
+) {
+    let draw_pos =
+        converter.get_drawing_position(annotation.get_center()) + annotation.pixel_offset();
+    let padding = annotation.cull_bounds().pixel_padding();
+    match annotation.get_render_information() {
+        RenderingInformation::Image(handle) => {
+            // Centred on the position, with the same extent as the cross.
+            frame.draw_image(
+                Rectangle {
+                    x: draw_pos.x - padding,
+                    y: draw_pos.y - padding,
+                    width: padding * 2.0,
+                    height: padding * 2.0,
+                },
+                Image::new(handle),
+            );
+        }
+        RenderingInformation::Cross(color) => {
+            let mut draw_cross = |stroke: Stroke| {
+                frame.stroke(
+                    &Path::line(
+                        Point::new(-padding, -padding) + draw_pos,
+                        Point::new(padding, padding) + draw_pos,
+                    ),
+                    stroke,
+                );
+                frame.stroke(
+                    &Path::line(
+                        Point::new(-padding, padding) + draw_pos,
+                        Point::new(padding, -padding) + draw_pos,
+                    ),
+                    stroke,
+                )
+            };
+            draw_cross(Stroke {
+                width: 4.0,
+                style: stroke::Style::Solid(HALO_COLOR),
+                ..Stroke::default()
+            });
+            draw_cross(Stroke {
+                width: 2.0,
+                style: stroke::Style::Solid(color),
+                ..Stroke::default()
+            });
+        }
+        RenderingInformation::Polygon(_) | RenderingInformation::Line { .. } => return,
+    }
+    if let Some(badge) = annotation.badge() {
+        draw_badge(
+            frame,
+            Point::new(padding, -padding) + draw_pos,
+            padding,
+            badge,
+        );
+    }
+}
+
+/// Draws `text` as a badge centred on `corner`, sized for a symbol of half size
+/// `half_size`: light text on a dark rounded background.
+fn draw_badge(frame: &mut Frame<Renderer>, corner: Point, half_size: f32, text: &str) {
+    let font_size = half_size * BADGE_FONT_SHARE;
+    // Not measured, estimated from the character count.
+    let width = (text.chars().count() as f32 * 0.6 + 0.6) * font_size;
+    let height = font_size * 1.3;
+    let size = Size::new(width.max(height), height);
+    let top_left = corner - Vector::new(size.width * 0.5, size.height * 0.5);
+    let background = Path::rounded_rectangle(top_left, size, (height * 0.5).into());
+    frame.fill(&background, BADGE_BACKGROUND);
+    frame.stroke(
+        &background,
+        Stroke {
+            width: 1.0,
+            style: stroke::Style::Solid(HALO_COLOR),
+            ..Stroke::default()
+        },
+    );
+    frame.fill_text(Text {
+        content: text.to_string(),
+        position: corner,
+        color: BADGE_TEXT_COLOR,
+        size: font_size.into(),
+        align_x: text::Alignment::Center,
+        align_y: alignment::Vertical::Center,
+        ..Default::default()
+    });
 }
 
 #[cfg(test)]
@@ -761,5 +903,114 @@ mod tests {
         assert!(!finished);
         assert!((begin.position.latitude - mertert.latitude).abs() < 1e-9);
         assert!((begin.position.longitude - mertert.longitude).abs() < 1e-9);
+    }
+
+    /// A widget laid out at 600 x 400 around Trier with the way points of `system`
+    /// as snapshot, anchors resolved.
+    fn widget_with(
+        system: &mut crate::annotation_system::annotation_compound::AnnotationSystem,
+    ) -> MapWidget {
+        system.resolve_anchors();
+        let mut widget = MapWidget::new(0, String::new(), trier(), DistanceUnits::Metric);
+        widget.apply_focal_point(trier(), bounds(600.0, 400.0));
+        let snapshot = || {
+            HashmapStable::new(
+                system
+                    .get_complete_render_list()
+                    .map(|(key, annotation)| (key, annotation.clone_box())),
+            )
+        };
+        widget.set_annotation_info(snapshot(), snapshot());
+        widget
+    }
+
+    #[test]
+    fn anchored_way_point_is_hit_on_its_spoke() {
+        use crate::annotation_system::waypoint_system::{WaypointSymbol, spoke_offset};
+        let mut system = crate::annotation_system::annotation_compound::AnnotationSystem::default();
+        let symbol = WaypointSymbol::cross(iced::Color::WHITE);
+        let site = trier().position;
+        let anchor = system
+            .waypoint_system
+            .add_way_point(symbol.clone(), site, None);
+        let car = system.waypoint_system.add_way_point(symbol, site, None);
+        system
+            .waypoint_system
+            .set_anchor(car, Some(anchor.into()))
+            .unwrap();
+        let widget = widget_with(&mut system);
+
+        let centre = Point::new(300.0, 200.0);
+        assert_eq!(widget.annotation_at(centre), Some(anchor.into()));
+        let on_spoke = centre + spoke_offset(0);
+        assert_eq!(widget.annotation_at(on_spoke), Some(car.into()));
+    }
+
+    #[test]
+    fn staying_arrow_points_down_onto_a_visible_target() {
+        use crate::annotation_system::annotation_support::DirectionFlag;
+        use crate::annotation_system::waypoint_system::WaypointSymbol;
+        let mut system = crate::annotation_system::annotation_compound::AnnotationSystem::default();
+        let symbol = WaypointSymbol::cross(iced::Color::WHITE);
+        let staying = system
+            .waypoint_system
+            .add_way_point(symbol.clone(), trier().position, None);
+        let vanishing = system
+            .waypoint_system
+            .add_way_point(symbol, trier().position, None);
+        let flag = DirectionFlag::new(iced::Color::WHITE, 0);
+        system
+            .waypoint_system
+            .set_flag(staying, Some(flag.with_stay_when_visible(true)))
+            .unwrap();
+        system
+            .waypoint_system
+            .set_flag(vanishing, Some(flag))
+            .unwrap();
+        let widget = widget_with(&mut system);
+
+        assert_eq!(widget.arrows.len(), 1);
+        let arrow = widget.arrows[0];
+        assert_eq!(arrow.key, staying.into());
+        assert_eq!(arrow.placement.direction, Vector::new(0.0, 1.0));
+        assert!(arrow.placement.tip.y < 200.0, "above the symbol");
+        let on_arrow = arrow.placement.tip - Vector::new(0.0, 5.0);
+        assert_eq!(widget.arrow_at(on_arrow), Some(staying.into()));
+    }
+
+    #[test]
+    fn staying_arrow_keeps_the_direction_it_came_in_with() {
+        use crate::annotation_system::annotation_support::DirectionFlag;
+        use crate::annotation_system::waypoint_system::WaypointSymbol;
+        let mut system = crate::annotation_system::annotation_compound::AnnotationSystem::default();
+        let target = system.waypoint_system.add_way_point(
+            WaypointSymbol::cross(iced::Color::WHITE),
+            trier().position,
+            None,
+        );
+        let flag = DirectionFlag::new(iced::Color::WHITE, 0).with_stay_when_visible(true);
+        system.waypoint_system.set_flag(target, Some(flag)).unwrap();
+        let snapshot = || {
+            HashmapStable::new(
+                system
+                    .get_complete_render_list()
+                    .map(|(key, annotation)| (key, annotation.clone_box())),
+            )
+        };
+        let mut widget = MapWidget::new(0, String::new(), trier(), DistanceUnits::Metric);
+        // Far west of the target: the arrow sits on the east edge, pointing east.
+        let west = FocalPoint {
+            position: LatitudeLongitude::new(49.75, 6.0),
+            ..trier()
+        };
+        widget.apply_focal_point(west, bounds(600.0, 400.0));
+        widget.set_annotation_info(snapshot(), snapshot());
+        assert_eq!(widget.arrows[0].placement.direction, Vector::new(1.0, 0.0));
+
+        widget.apply_focal_point(trier(), bounds(600.0, 400.0));
+        widget.set_annotation_info(snapshot(), snapshot());
+        let arrow = widget.arrows[0].placement;
+        assert_eq!(arrow.direction, Vector::new(1.0, 0.0));
+        assert!(arrow.tip.x < 300.0, "left of the symbol, pointing at it");
     }
 }

@@ -19,6 +19,9 @@
 //!
 //! The cordon circle is flagged, so it gets a direction arrow while off screen, e.g.
 //! after focusing the harbour of Mertert. Clicking the arrow focuses all maps on it.
+//!
+//! The district of Euren is a polygon open to the north with a hole in its base:
+//! clicks into the bay or the hole do not hit it, and its centre lies inside.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, rule, scrollable, text};
@@ -76,10 +79,7 @@ const TRACK_TRIER_MONTREAL: SimpleConnection = SimpleConnection {
 const REGION_FILL: f32 = 0.8;
 
 /// The direction arrow of the cordon circle.
-const FLAG: DirectionFlag = DirectionFlag {
-    color: Color::from_rgb(0.9, 0.15, 0.15),
-    priority: 0,
-};
+const FLAG: DirectionFlag = DirectionFlag::new(Color::from_rgb(0.9, 0.15, 0.15), 0);
 
 /// The color for the fire station.
 const FIRE_STATION_COLOR: Color = Color::from_rgb(0.8, 0.3, 0.3);
@@ -179,6 +179,16 @@ impl RegionApplication {
             fill: Color::from_rgba(0.95, 0.8, 0.1, 0.3),
             border: Color::from_rgb(0.95, 0.7, 0.1),
         };
+        let green = RegionStyle {
+            fill: Color::from_rgba(0.1, 0.7, 0.3, 0.3),
+            border: Color::from_rgb(0.1, 0.6, 0.25),
+        };
+        let ring = |points: &[(f64, f64)]| {
+            points
+                .iter()
+                .map(|&(latitude, longitude)| LatitudeLongitude::new(latitude, longitude))
+                .collect::<Vec<_>>()
+        };
         let shapes = [
             (
                 "Cathedral cordon",
@@ -211,6 +221,30 @@ impl RegionApplication {
                     opening_degree: 40.0,
                 },
                 yellow,
+            ),
+            // A district shaped like a U, with a hole in its base.
+            (
+                "Euren district",
+                RegionShape::Polygon {
+                    exterior: ring(&[
+                        (49.725, 6.595),
+                        (49.725, 6.625),
+                        (49.742, 6.625),
+                        (49.742, 6.617),
+                        (49.732, 6.617),
+                        (49.732, 6.603),
+                        (49.742, 6.603),
+                        (49.742, 6.595),
+                    ]),
+                    holes: vec![ring(&[
+                        (49.727, 6.607),
+                        (49.727, 6.613),
+                        (49.730, 6.613),
+                        (49.730, 6.607),
+                    ])],
+                    center: None,
+                },
+                green,
             ),
             // The large region of Montreal to show the circle distortion of the mercator map.
             (
