@@ -22,7 +22,7 @@ regions and paths as interactive annotations.
 - **Way points** with image or cross markers in a size of their own, hover texts, count badges and flags
   whose direction arrows point to them when they are off screen, or also in view.
   Way points can be anchored to another annotation and are then spread around it
-  as a star, at a fixed distance in pixels.
+  as a star, at a fixed distance in pixels that the symbol can set.
 - **Regions**: circles, sectors, convex hulls and polygons with holes, e.g. for a
   cordon, a forecast gas plume or a district, replaceable without losing their key
   or style.

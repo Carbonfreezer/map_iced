@@ -944,7 +944,7 @@ mod tests {
 
         let centre = Point::new(300.0, 200.0);
         assert_eq!(widget.annotation_at(centre), Some(anchor.into()));
-        let on_spoke = centre + spoke_offset(0, WAYPOINT_HALF_SIZE);
+        let on_spoke = centre + spoke_offset(0, WAYPOINT_HALF_SIZE, None);
         assert_eq!(widget.annotation_at(on_spoke), Some(car.into()));
     }
 

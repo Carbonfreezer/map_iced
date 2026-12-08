@@ -41,14 +41,17 @@ const RING_SPACING: f32 = 30.0;
 /// The pixel offset of the symbol on `spoke` from its anchor, see
 /// [`WaypointSystem::set_anchor`]. Every second ring is turned by half a step, so
 /// that its spokes run between the symbols of the ring inside. The spokes are laid
-/// out for symbols of the default size and grow in proportion with `half_size`.
-pub(crate) fn spoke_offset(spoke: u16, half_size: f64) -> Vector {
+/// out for symbols of the default size and grow in proportion with `half_size`;
+/// `spoke_length`, if given, replaces the length of the first ring (see
+/// [`WaypointSymbol::with_spoke_length`]), the further rings keep their spacing.
+pub(crate) fn spoke_offset(spoke: u16, half_size: f64, spoke_length: Option<f64>) -> Vector {
     let ring = spoke / SPOKES_PER_RING;
     let step = TAU / SPOKES_PER_RING as f32;
     let turn = if ring % 2 == 1 { 0.5 } else { 0.0 };
     let angle = ((spoke % SPOKES_PER_RING) as f32 + turn) * step;
     let scale = (half_size / WAYPOINT_HALF_SIZE) as f32;
-    let radius = (FIRST_RING_RADIUS + RING_SPACING * ring as f32) * scale;
+    let first = spoke_length.map_or(FIRST_RING_RADIUS * scale, |length| length as f32);
+    let radius = first + RING_SPACING * scale * ring as f32;
     // Clockwise from north, with y pointing down.
     Vector::new(radius * angle.sin(), -radius * angle.cos())
 }
@@ -69,6 +72,7 @@ new_key_type! {
 pub struct WaypointSymbol {
     image: InternalWaypointImage,
     half_size: f64,
+    spoke_length: Option<f64>,
 }
 
 impl WaypointSymbol {
@@ -89,6 +93,7 @@ impl WaypointSymbol {
         WaypointSymbol {
             image: InternalWaypointImage::Image(Handle::from_bytes(data.into())),
             half_size: WAYPOINT_HALF_SIZE,
+            spoke_length: None,
         }
     }
 
@@ -104,6 +109,7 @@ impl WaypointSymbol {
         WaypointSymbol {
             image: InternalWaypointImage::Cross(color),
             half_size: WAYPOINT_HALF_SIZE,
+            spoke_length: None,
         }
     }
 
@@ -128,6 +134,36 @@ impl WaypointSymbol {
             "the half size of a way point symbol has to be a finite number above zero, not {half_size}"
         );
         WaypointSymbol { half_size, ..self }
+    }
+
+    /// The pixel length of the spoke, from the centre of the anchor to the centre of
+    /// the symbol, while the way point is anchored with [`WaypointSystem::set_anchor`]
+    /// and stands on the first ring of the star. Further rings are longer by the usual
+    /// spacing. Without it the spokes are 40 pixels for the default size and grow in
+    /// proportion with [`Self::with_half_size`]. Set it when the anchor's own symbol
+    /// is larger or smaller than the anchored ones, so that the star clears it.
+    ///
+    /// # Panics
+    /// If `length` is not a finite number of zero or more.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::waypoint_system::WaypointSymbol;
+    /// // A 48 pixel car icon around a 48 pixel site icon, with a gap of 24 pixels.
+    /// let car = WaypointSymbol::cross(Color::WHITE)
+    ///     .with_half_size(24.0)
+    ///     .with_spoke_length(72.0);
+    /// ```
+    pub fn with_spoke_length(self, length: f64) -> Self {
+        assert!(
+            length.is_finite() && length >= 0.0,
+            "the spoke length of a way point symbol has to be a finite number of zero or more, not {length}"
+        );
+        WaypointSymbol {
+            spoke_length: Some(length),
+            ..self
+        }
     }
 }
 
@@ -172,6 +208,7 @@ impl WaypointSystem {
         self.waypoint_collection.insert(WaypointInfo {
             image: symbol.image,
             half_size: symbol.half_size,
+            spoke_length: symbol.spoke_length,
             mercator_rectangle: MercatorRectangle::create_from_position(position, symbol.half_size),
             description,
             flag: None,
@@ -232,6 +269,7 @@ impl WaypointSystem {
         );
         waypoint.image = symbol.image;
         waypoint.half_size = symbol.half_size;
+        waypoint.spoke_length = symbol.spoke_length;
         Ok(())
     }
 
@@ -322,7 +360,8 @@ impl WaypointSystem {
     /// anchor's own symbol.
     ///
     /// The spokes are spread clockwise from north, eight to a ring, further ones on
-    /// longer rings. A way point keeps its spoke until it is released or anchored
+    /// longer rings; their length follows the symbol's size, or is set with
+    /// [`WaypointSymbol::with_spoke_length`]. A way point keeps its spoke until it is released or anchored
     /// elsewhere, a newly anchored one takes the lowest free spoke, so no symbol jumps
     /// when another one leaves. Hit test, culling, label and direction arrow follow
     /// the drawn position; a focus on the way point aims at its anchor. Stars of
@@ -456,6 +495,8 @@ pub(crate) struct WaypointInfo {
     pub(crate) image: InternalWaypointImage,
     /// Half the size of the symbol in pixels, see [`WaypointSymbol::with_half_size`].
     pub(crate) half_size: f64,
+    /// The length of the first ring's spokes, see [`WaypointSymbol::with_spoke_length`].
+    pub(crate) spoke_length: Option<f64>,
     /// An optional string that may be drawn in hover over.
     pub(crate) description: Option<String>,
     /// The direction arrow, if the way point is flagged. Set with
@@ -525,7 +566,7 @@ impl Annotation for WaypointInfo {
                 spoke,
                 resolved: Some(_),
                 ..
-            }) => spoke_offset(*spoke, self.half_size),
+            }) => spoke_offset(*spoke, self.half_size, self.spoke_length),
             _ => Vector::ZERO,
         }
     }
@@ -600,10 +641,34 @@ mod tests {
 
     #[test]
     fn spokes_grow_with_the_symbol() {
-        let default = spoke_offset(3, WAYPOINT_HALF_SIZE);
-        let double = spoke_offset(3, 2.0 * WAYPOINT_HALF_SIZE);
+        let default = spoke_offset(3, WAYPOINT_HALF_SIZE, None);
+        let double = spoke_offset(3, 2.0 * WAYPOINT_HALF_SIZE, None);
         assert!((double.x - 2.0 * default.x).abs() < 1e-4);
         assert!((double.y - 2.0 * default.y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_spoke_length_replaces_the_first_ring_and_keeps_the_spacing() {
+        let first = spoke_offset(0, 2.0 * WAYPOINT_HALF_SIZE, Some(72.0));
+        assert!(first.x.abs() < 1e-4 && (first.y + 72.0).abs() < 1e-4);
+        let outer = spoke_offset(SPOKES_PER_RING, 2.0 * WAYPOINT_HALF_SIZE, Some(72.0));
+        assert!((outer.x.hypot(outer.y) - (72.0 + 2.0 * RING_SPACING)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_new_symbol_brings_its_spoke_length() {
+        let mut system = WaypointSystem::default();
+        let key = add(&mut system);
+        assert_eq!(system.waypoint_collection[key].spoke_length, None);
+        let symbol = WaypointSymbol::cross(Color::BLACK).with_spoke_length(60.0);
+        system.update_waypoint_symbol(key, symbol).unwrap();
+        assert_eq!(system.waypoint_collection[key].spoke_length, Some(60.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "zero or more")]
+    fn a_spoke_length_must_not_be_negative() {
+        let _ = WaypointSymbol::cross(Color::WHITE).with_spoke_length(-1.0);
     }
 
     #[test]
@@ -671,12 +736,12 @@ mod tests {
 
     #[test]
     fn spokes_start_north_and_turn_clockwise() {
-        let north = spoke_offset(0, WAYPOINT_HALF_SIZE);
+        let north = spoke_offset(0, WAYPOINT_HALF_SIZE, None);
         assert!(north.x.abs() < 1e-4 && (north.y + FIRST_RING_RADIUS).abs() < 1e-4);
-        let east = spoke_offset(2, WAYPOINT_HALF_SIZE);
+        let east = spoke_offset(2, WAYPOINT_HALF_SIZE, None);
         assert!((east.x - FIRST_RING_RADIUS).abs() < 1e-4 && east.y.abs() < 1e-4);
         // The second ring is longer and turned by half a step.
-        let outer = spoke_offset(SPOKES_PER_RING, WAYPOINT_HALF_SIZE);
+        let outer = spoke_offset(SPOKES_PER_RING, WAYPOINT_HALF_SIZE, None);
         let radius = FIRST_RING_RADIUS + RING_SPACING;
         assert!((outer.x.hypot(outer.y) - radius).abs() < 1e-3);
         assert!((outer.x.atan2(-outer.y).to_degrees() - 22.5).abs() < 1e-3);
@@ -767,7 +832,10 @@ mod tests {
         ));
         let info = &system.waypoint_collection[car];
         assert_eq!(info.get_center(), elsewhere);
-        assert_eq!(info.pixel_offset(), spoke_offset(0, WAYPOINT_HALF_SIZE));
+        assert_eq!(
+            info.pixel_offset(),
+            spoke_offset(0, WAYPOINT_HALF_SIZE, None)
+        );
         assert!(matches!(info.focus_target(0.9), FocusTarget::Position(p) if p == elsewhere));
     }
 }
