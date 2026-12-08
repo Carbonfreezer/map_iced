@@ -926,7 +926,9 @@ mod tests {
 
     #[test]
     fn anchored_way_point_is_hit_on_its_spoke() {
-        use crate::annotation_system::waypoint_system::{WaypointSymbol, spoke_offset};
+        use crate::annotation_system::waypoint_system::{
+            WAYPOINT_HALF_SIZE, WaypointSymbol, spoke_offset,
+        };
         let mut system = crate::annotation_system::annotation_compound::AnnotationSystem::default();
         let symbol = WaypointSymbol::cross(iced::Color::WHITE);
         let site = trier().position;
@@ -942,7 +944,7 @@ mod tests {
 
         let centre = Point::new(300.0, 200.0);
         assert_eq!(widget.annotation_at(centre), Some(anchor.into()));
-        let on_spoke = centre + spoke_offset(0);
+        let on_spoke = centre + spoke_offset(0, WAYPOINT_HALF_SIZE);
         assert_eq!(widget.annotation_at(on_spoke), Some(car.into()));
     }
 

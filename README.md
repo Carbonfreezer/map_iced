@@ -19,7 +19,7 @@ regions and paths as interactive annotations.
 - **A tile cache on disk** with a size limit, shared by all map widgets of the
   application, that can be cleared at runtime to reload outdated tiles or to remove
   it for good.
-- **Way points** with image or cross markers, hover texts, count badges and flags
+- **Way points** with image or cross markers in a size of their own, hover texts, count badges and flags
   whose direction arrows point to them when they are off screen, or also in view.
   Way points can be anchored to another annotation and are then spread around it
   as a star, at a fixed distance in pixels.

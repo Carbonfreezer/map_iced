@@ -21,7 +21,8 @@ use iced::{Color, Vector};
 use slotmap::{SlotMap, new_key_type};
 use std::f32::consts::TAU;
 
-/// Half the size of a way point symbol in pixels. It is at the same time the pixel
+/// Half the size of a way point symbol in pixels, unless the symbol sets its own with
+/// [`WaypointSymbol::with_half_size`]. The half size is at the same time the pixel
 /// padding of the way point's [`MercatorRectangle`], which the widget uses for
 /// culling, hit testing and the size of the drawn symbol. Widening the padding
 /// therefore also grows the symbol.
@@ -39,13 +40,15 @@ const RING_SPACING: f32 = 30.0;
 
 /// The pixel offset of the symbol on `spoke` from its anchor, see
 /// [`WaypointSystem::set_anchor`]. Every second ring is turned by half a step, so
-/// that its spokes run between the symbols of the ring inside.
-pub(crate) fn spoke_offset(spoke: u16) -> Vector {
+/// that its spokes run between the symbols of the ring inside. The spokes are laid
+/// out for symbols of the default size and grow in proportion with `half_size`.
+pub(crate) fn spoke_offset(spoke: u16, half_size: f64) -> Vector {
     let ring = spoke / SPOKES_PER_RING;
     let step = TAU / SPOKES_PER_RING as f32;
     let turn = if ring % 2 == 1 { 0.5 } else { 0.0 };
     let angle = ((spoke % SPOKES_PER_RING) as f32 + turn) * step;
-    let radius = FIRST_RING_RADIUS + RING_SPACING * ring as f32;
+    let scale = (half_size / WAYPOINT_HALF_SIZE) as f32;
+    let radius = (FIRST_RING_RADIUS + RING_SPACING * ring as f32) * scale;
     // Clockwise from north, with y pointing down.
     Vector::new(radius * angle.sin(), -radius * angle.cos())
 }
@@ -60,9 +63,13 @@ new_key_type! {
 }
 
 /// The way point parameter symbol we paint over the map, built with
-/// [`WaypointSymbol::image`] or [`WaypointSymbol::cross`].
+/// [`WaypointSymbol::image`] or [`WaypointSymbol::cross`], in the default size of 24
+/// pixels unless [`WaypointSymbol::with_half_size`] sets another.
 #[derive(Debug, Clone)]
-pub struct WaypointSymbol(InternalWaypointImage);
+pub struct WaypointSymbol {
+    image: InternalWaypointImage,
+    half_size: f64,
+}
 
 impl WaypointSymbol {
     /// An image symbol from the encoded image file data, e.g. a `Vec<u8>` read at
@@ -79,9 +86,10 @@ impl WaypointSymbol {
     /// data. To swap between symbols, e.g. a normal and a highlighted one, build each
     /// once and hand over clones: a clone shares the uploaded image.
     pub fn image(data: impl Into<Bytes>) -> Self {
-        WaypointSymbol(InternalWaypointImage::Image(Handle::from_bytes(
-            data.into(),
-        )))
+        WaypointSymbol {
+            image: InternalWaypointImage::Image(Handle::from_bytes(data.into())),
+            half_size: WAYPOINT_HALF_SIZE,
+        }
     }
 
     /// A cross drawn in `color`.
@@ -93,7 +101,33 @@ impl WaypointSymbol {
     /// let symbol = WaypointSymbol::cross(Color::from_rgb(1.0, 0.0, 0.0));
     /// ```
     pub fn cross(color: Color) -> Self {
-        WaypointSymbol(InternalWaypointImage::Cross(color))
+        WaypointSymbol {
+            image: InternalWaypointImage::Cross(color),
+            half_size: WAYPOINT_HALF_SIZE,
+        }
+    }
+
+    /// The symbol drawn `2 * half_size` pixels wide and high instead of the default 24,
+    /// e.g. icons that have to stand out among the symbols of the map tiles. The hit
+    /// area and the badge follow the size, and so do the spokes of a way point anchored
+    /// with [`WaypointSystem::set_anchor`].
+    ///
+    /// # Panics
+    /// If `half_size` is not a finite number above zero.
+    ///
+    /// # Example
+    /// ```
+    /// use map_iced::annotation_system::waypoint_system::WaypointSymbol;
+    /// const ICON: &[u8] = include_bytes!("../../assets/Test.png");
+    /// // 48 pixels, twice the default.
+    /// let symbol = WaypointSymbol::image(ICON).with_half_size(24.0);
+    /// ```
+    pub fn with_half_size(self, half_size: f64) -> Self {
+        assert!(
+            half_size.is_finite() && half_size > 0.0,
+            "the half size of a way point symbol has to be a finite number above zero, not {half_size}"
+        );
+        WaypointSymbol { half_size, ..self }
     }
 }
 
@@ -136,11 +170,9 @@ impl WaypointSystem {
         description: Option<String>,
     ) -> WaypointKey {
         self.waypoint_collection.insert(WaypointInfo {
-            image: symbol.0,
-            mercator_rectangle: MercatorRectangle::create_from_position(
-                position,
-                WAYPOINT_HALF_SIZE,
-            ),
+            image: symbol.image,
+            half_size: symbol.half_size,
+            mercator_rectangle: MercatorRectangle::create_from_position(position, symbol.half_size),
             description,
             flag: None,
             badge: None,
@@ -164,11 +196,12 @@ impl WaypointSystem {
         key: WaypointKey,
         position: LatitudeLongitude,
     ) -> Result<(), WaypointError> {
-        self.waypoint_collection
+        let waypoint = self
+            .waypoint_collection
             .get_mut(key)
-            .ok_or(WaypointError::KeyNotContained)?
-            .mercator_rectangle =
-            MercatorRectangle::create_from_position(position, WAYPOINT_HALF_SIZE);
+            .ok_or(WaypointError::KeyNotContained)?;
+        waypoint.mercator_rectangle =
+            MercatorRectangle::create_from_position(position, waypoint.half_size);
         Ok(())
     }
 
@@ -188,10 +221,17 @@ impl WaypointSystem {
         key: WaypointKey,
         symbol: WaypointSymbol,
     ) -> Result<(), WaypointError> {
-        self.waypoint_collection
+        let waypoint = self
+            .waypoint_collection
             .get_mut(key)
-            .ok_or(WaypointError::KeyNotContained)?
-            .image = symbol.0;
+            .ok_or(WaypointError::KeyNotContained)?;
+        // The size may change with the symbol, the position stays.
+        waypoint.mercator_rectangle = MercatorRectangle::create_from_position(
+            waypoint.mercator_rectangle.get_center(),
+            symbol.half_size,
+        );
+        waypoint.image = symbol.image;
+        waypoint.half_size = symbol.half_size;
         Ok(())
     }
 
@@ -414,6 +454,8 @@ pub(crate) struct WaypointInfo {
     /// This contains the graphical representation. Internal, the outside has no
     /// business with the way we hold on to an image or a colour.
     pub(crate) image: InternalWaypointImage,
+    /// Half the size of the symbol in pixels, see [`WaypointSymbol::with_half_size`].
+    pub(crate) half_size: f64,
     /// An optional string that may be drawn in hover over.
     pub(crate) description: Option<String>,
     /// The direction arrow, if the way point is flagged. Set with
@@ -483,7 +525,7 @@ impl Annotation for WaypointInfo {
                 spoke,
                 resolved: Some(_),
                 ..
-            }) => spoke_offset(*spoke),
+            }) => spoke_offset(*spoke, self.half_size),
             _ => Vector::ZERO,
         }
     }
@@ -511,6 +553,64 @@ impl Annotation for WaypointInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_symbol_sets_its_own_size() {
+        let mut system = WaypointSystem::default();
+        let position = LatitudeLongitude::new(50.0, 7.0);
+        let small = add(&mut system);
+        let big = system.add_way_point(
+            WaypointSymbol::cross(Color::WHITE).with_half_size(24.0),
+            position,
+            None,
+        );
+        let padding = |key| {
+            system.waypoint_collection[key]
+                .mercator_rectangle
+                .pixel_padding()
+        };
+        assert_eq!(padding(small), 12.0);
+        assert_eq!(padding(big), 24.0);
+    }
+
+    #[test]
+    fn a_new_symbol_brings_its_size_and_keeps_the_position() {
+        let mut system = WaypointSystem::default();
+        let key = add(&mut system);
+        system
+            .update_waypoint_symbol(
+                key,
+                WaypointSymbol::cross(Color::BLACK).with_half_size(30.0),
+            )
+            .unwrap();
+        let info = &system.waypoint_collection[key];
+        assert_eq!(info.mercator_rectangle.pixel_padding(), 30.0);
+        assert_eq!(info.get_center(), LatitudeLongitude::new(50.0, 7.0));
+        // A move keeps the new size.
+        system
+            .update_waypoint_position(key, LatitudeLongitude::new(51.0, 8.0))
+            .unwrap();
+        assert_eq!(
+            system.waypoint_collection[key]
+                .mercator_rectangle
+                .pixel_padding(),
+            30.0
+        );
+    }
+
+    #[test]
+    fn spokes_grow_with_the_symbol() {
+        let default = spoke_offset(3, WAYPOINT_HALF_SIZE);
+        let double = spoke_offset(3, 2.0 * WAYPOINT_HALF_SIZE);
+        assert!((double.x - 2.0 * default.x).abs() < 1e-4);
+        assert!((double.y - 2.0 * default.y).abs() < 1e-4);
+    }
+
+    #[test]
+    #[should_panic(expected = "finite number above zero")]
+    fn a_symbol_needs_a_size_above_zero() {
+        let _ = WaypointSymbol::cross(Color::WHITE).with_half_size(0.0);
+    }
 
     #[test]
     fn creation_deletion() {
@@ -571,12 +671,12 @@ mod tests {
 
     #[test]
     fn spokes_start_north_and_turn_clockwise() {
-        let north = spoke_offset(0);
+        let north = spoke_offset(0, WAYPOINT_HALF_SIZE);
         assert!(north.x.abs() < 1e-4 && (north.y + FIRST_RING_RADIUS).abs() < 1e-4);
-        let east = spoke_offset(2);
+        let east = spoke_offset(2, WAYPOINT_HALF_SIZE);
         assert!((east.x - FIRST_RING_RADIUS).abs() < 1e-4 && east.y.abs() < 1e-4);
         // The second ring is longer and turned by half a step.
-        let outer = spoke_offset(SPOKES_PER_RING);
+        let outer = spoke_offset(SPOKES_PER_RING, WAYPOINT_HALF_SIZE);
         let radius = FIRST_RING_RADIUS + RING_SPACING;
         assert!((outer.x.hypot(outer.y) - radius).abs() < 1e-3);
         assert!((outer.x.atan2(-outer.y).to_degrees() - 22.5).abs() < 1e-3);
@@ -667,7 +767,7 @@ mod tests {
         ));
         let info = &system.waypoint_collection[car];
         assert_eq!(info.get_center(), elsewhere);
-        assert_eq!(info.pixel_offset(), spoke_offset(0));
+        assert_eq!(info.pixel_offset(), spoke_offset(0, WAYPOINT_HALF_SIZE));
         assert!(matches!(info.focus_target(0.9), FocusTarget::Position(p) if p == elsewhere));
     }
 }

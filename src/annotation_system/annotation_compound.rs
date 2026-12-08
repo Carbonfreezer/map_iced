@@ -5,7 +5,7 @@ use crate::annotation_system::annotation_support::{
 };
 use crate::annotation_system::path_system::PathSystem;
 use crate::annotation_system::region_system::RegionSystem;
-use crate::annotation_system::waypoint_system::{WAYPOINT_HALF_SIZE, WaypointKey, WaypointSystem};
+use crate::annotation_system::waypoint_system::{WaypointKey, WaypointSystem};
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
 use crate::gui_system::map_widget::focus::FocusTarget;
 
@@ -136,7 +136,7 @@ impl AnnotationSystem {
                 (Some(center), Some(anchoring)) => {
                     anchoring.resolved = Some(MercatorRectangle::create_from_position(
                         center,
-                        WAYPOINT_HALF_SIZE,
+                        waypoint.half_size,
                     ))
                 }
                 _ => waypoint.anchor = None,
