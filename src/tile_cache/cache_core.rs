@@ -569,8 +569,22 @@ mod tests {
             let message = receiver.recv().await.unwrap();
             assert_matches!(message, CachingResultMessage::TileData { level: 2, .. });
         }
-        // Wait for the data written to disc.
+        // Time for a write that should not happen to show, see `pngs_on_disc`.
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    /// The number of tiles on disc once it reaches `expected`, or after 5 s. The tiles are
+    /// written after their data has been sent, so a fixed wait raced the writes on slow CI
+    /// runners (left 0, right 3).
+    async fn pngs_on_disc(util: &FileUtil, expected: usize) -> usize {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let count = util.get_all_pngs_interpreted_as_u64().await.len();
+            if count == expected || tokio::time::Instant::now() >= deadline {
+                return count;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test]
@@ -584,7 +598,7 @@ mod tests {
             let message = receiver.recv().await.unwrap();
             assert_eq!(message, CachingResultMessage::InitializationCompleted);
             fetch_tiles(&cache, &mut receiver, 4).await;
-            assert_eq!(util.get_all_pngs_interpreted_as_u64().await.len(), 4);
+            assert_eq!(pngs_on_disc(&util, 4).await, 4);
 
             cache.clear_cache(persist_afterwards);
             let message = receiver.recv().await.unwrap();
@@ -594,7 +608,7 @@ mod tests {
             // The tiles still arrive, but only go to disc if persisting.
             fetch_tiles(&cache, &mut receiver, 3).await;
             let expected = if persist_afterwards { 3 } else { 0 };
-            assert_eq!(util.get_all_pngs_interpreted_as_u64().await.len(), expected);
+            assert_eq!(pngs_on_disc(&util, expected).await, expected);
         }
     }
 }
