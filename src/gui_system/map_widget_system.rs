@@ -786,6 +786,44 @@ impl MapWidgetSystem {
         self.annotation_system.focus_target(key, fill)
     }
 
+    /// The focus target that covers every annotation on the map, to hand to
+    /// [`Self::jump_to`] or [`Self::animate_to`], e.g. the start view of a scenario:
+    /// the bounds of all regions, paths and way points are fitted to cover the share
+    /// `fill` of the widget's width or height, [`Self::DEFAULT_FOCUS_FILL`] if `None`.
+    /// The largest pixel padding among them is kept, so a symbol at the edge stays
+    /// whole; an anchored way point counts through its anchor. The bounds are taken
+    /// at the call: annotations added later are not covered. `None` if there are no
+    /// annotations.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::waypoint_system::WaypointSymbol;
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// use map_iced::gui_system::map_widget_system::MapWidgetSystem;
+    /// # let cache = tempfile::tempdir().unwrap();
+    /// # let config = map_iced::gui_system::tile_cache_construction::TileCacheConfig::new(
+    /// #     map_iced::gui_system::tile_cache_construction::TileSource::TestPattern,
+    /// #     map_iced::gui_system::tile_cache_construction::CachingDirectory::FullyConstructed(cache.path().into()),
+    /// #     30_000,
+    /// # );
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// # let _guard = runtime.enter();
+    /// let (mut system, _task) = MapWidgetSystem::boot(config).expect("tile cache set up");
+    /// let widget = system.request_new_widget();
+    /// assert!(system.focus_target_all(None).is_none(), "an empty map");
+    /// // Two sites of an operation: the start view shows both.
+    /// for position in [LatitudeLongitude::new(49.70, 6.55), LatitudeLongitude::new(49.80, 6.72)] {
+    ///     system.waypoints_mut().add_way_point(WaypointSymbol::cross(Color::BLACK), position, None);
+    /// }
+    /// let target = system.focus_target_all(None).expect("two way points");
+    /// system.jump_to(widget, target);
+    /// ```
+    pub fn focus_target_all(&self, fill: Option<f32>) -> Option<FocusTarget> {
+        let fill = fill.unwrap_or(Self::DEFAULT_FOCUS_FILL);
+        self.annotation_system.focus_target_all(fill)
+    }
+
     /// The point the annotation `key` stands for, the one its direction arrow points
     /// at: the position of a way point, the centre of a circle, the apex of a sector,
     /// the centre of the bounds of a convex hull, a point inside a polygon. For an

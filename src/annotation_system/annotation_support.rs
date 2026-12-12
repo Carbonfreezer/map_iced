@@ -281,6 +281,22 @@ impl MercatorRectangle {
         )
     }
 
+    /// The smallest rectangle that covers both, with the larger of the two pixel
+    /// paddings.
+    pub(crate) fn union(&self, other: &MercatorRectangle) -> MercatorRectangle {
+        MercatorRectangle {
+            min_max_lat: (
+                self.min_max_lat.0.min(other.min_max_lat.0),
+                self.min_max_lat.1.max(other.min_max_lat.1),
+            ),
+            min_max_long: (
+                self.min_max_long.0.min(other.min_max_long.0),
+                self.min_max_long.1.max(other.min_max_long.1),
+            ),
+            pixel_padding: self.pixel_padding.max(other.pixel_padding),
+        }
+    }
+
     /// Asks specifically for the pixel padding.
     ///
     /// # Example

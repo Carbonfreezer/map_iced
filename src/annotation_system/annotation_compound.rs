@@ -167,6 +167,18 @@ impl AnnotationSystem {
         })
     }
 
+    /// A focus that covers every annotation: the union of their bounds, with the
+    /// largest pixel padding among them, so a symbol at the edge stays whole. An
+    /// anchored way point counts through its anchor. `None` without annotations.
+    pub(crate) fn focus_target_all(&self, fill: f32) -> Option<FocusTarget> {
+        let bounds = self
+            .get_complete_render_list()
+            .filter(|(key, _)| self.current_anchor_center(*key).is_none())
+            .map(|(_, annotation)| annotation.cull_bounds().clone())
+            .reduce(|all, bounds| all.union(&bounds))?;
+        Some(FocusTarget::Area { bounds, fill })
+    }
+
     pub(crate) fn get_specific_element(
         &self,
         key: AnnotationKey,
@@ -198,6 +210,54 @@ mod tests {
     use crate::annotation_system::region_system::{RegionShape, RegionStyle};
     use crate::annotation_system::waypoint_system::WaypointSymbol;
     use iced::Color;
+
+    #[test]
+    fn focus_on_all_covers_every_annotation() {
+        let mut system = AnnotationSystem::default();
+        assert!(system.focus_target_all(0.9).is_none(), "nothing to cover");
+        let circle = RegionShape::Circle {
+            center: LatitudeLongitude::new(49.75, 6.63),
+            radius_meter: 1_000.0,
+        };
+        let style = RegionStyle {
+            fill: Color::WHITE,
+            border: Color::BLACK,
+        };
+        let region = system
+            .region_system()
+            .add_region(circle, style, None)
+            .expect("a valid circle");
+        let symbol = WaypointSymbol::cross(Color::BLACK).with_half_size(18.0);
+        system.waypoint_system().add_way_point(
+            symbol.clone(),
+            LatitudeLongitude::new(49.80, 6.70),
+            None,
+        );
+        // Anchored far away from everything: counts through its anchor, the region.
+        let anchored = system.waypoint_system().add_way_point(
+            symbol,
+            LatitudeLongitude::new(10.0, 10.0),
+            None,
+        );
+        system
+            .waypoint_system()
+            .set_anchor(anchored, Some(region.into()))
+            .expect("a region anchor");
+        let Some(FocusTarget::Area { bounds, fill }) = system.focus_target_all(0.9) else {
+            panic!("an area is expected");
+        };
+        assert_eq!(fill, 0.9);
+        // South and west from the circle (about 0.009 degrees of latitude), north and
+        // east from the way point.
+        assert!((bounds.min_max_lat.0 - 49.741).abs() < 0.001, "{bounds:?}");
+        assert!((bounds.min_max_long.0 - 6.616).abs() < 0.001, "{bounds:?}");
+        assert_eq!(bounds.min_max_lat.1, 49.80);
+        assert_eq!(bounds.min_max_long.1, 6.70);
+        assert_eq!(
+            bounds.pixel_padding, 18.0,
+            "the padding of the larger symbol"
+        );
+    }
 
     #[test]
     fn way_point_follows_its_region_anchor_until_it_is_deleted() {
