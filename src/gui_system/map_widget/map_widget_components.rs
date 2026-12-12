@@ -97,6 +97,12 @@ impl canvas::Program<MapInteractionCommand> for MapWidget {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<MapInteractionCommand>> {
+        // A minimized window lays the canvas out with no area: there is no view to
+        // publish for it, and nothing to click. A waiting focus stays waiting, and the
+        // resize check below publishes the view once the window is back.
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return None;
+        }
         if self.focus_request.is_pending() {
             return self.publish(self.focal_point_to_publish(bounds), bounds);
         }
