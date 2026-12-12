@@ -37,15 +37,19 @@ impl AnnotationSystem {
     }
 
     /// All annotations in render order: regions at the bottom, then paths, then way
-    /// points on top. The hit test runs through it backwards, so the topmost wins.
+    /// points, the raised ones last (see `WaypointSystem::set_raised`). The hit test
+    /// runs through it backwards, so the topmost wins.
     pub(crate) fn get_complete_render_list(
         &self,
     ) -> impl Iterator<Item = (AnnotationKey, &dyn Annotation)> {
-        let waypoint = self
-            .waypoint_system
-            .waypoint_collection
-            .iter()
-            .map(|(key, value)| (AnnotationKey::Waypoint(key), value as &dyn Annotation));
+        let waypoints = |raised: bool| {
+            self.waypoint_system
+                .waypoint_collection
+                .iter()
+                .filter(move |(_, value)| value.raised == raised)
+                .map(|(key, value)| (AnnotationKey::Waypoint(key), value as &dyn Annotation))
+        };
+        let waypoint = waypoints(false).chain(waypoints(true));
         let region = self
             .region_system
             .region_collection
@@ -304,5 +308,30 @@ mod tests {
                 .anchor
                 .is_none()
         );
+    }
+
+    #[test]
+    fn raised_way_points_come_last_in_the_render_order() {
+        let mut system = AnnotationSystem::default();
+        let at = LatitudeLongitude::new(49.75, 6.63);
+        let keys: Vec<WaypointKey> = (0..3)
+            .map(|_| {
+                system
+                    .waypoint_system
+                    .add_way_point(WaypointSymbol::cross(Color::WHITE), at, None)
+            })
+            .collect();
+        let order = |system: &AnnotationSystem| -> Vec<AnnotationKey> {
+            system
+                .get_complete_render_list()
+                .map(|(key, _)| key)
+                .collect()
+        };
+        let all: Vec<AnnotationKey> = keys.iter().map(|&key| key.into()).collect();
+        assert_eq!(order(&system), all);
+        system.waypoint_system.set_raised(keys[0], true).unwrap();
+        assert_eq!(order(&system), vec![all[1], all[2], all[0]]);
+        system.waypoint_system.set_raised(keys[0], false).unwrap();
+        assert_eq!(order(&system), all);
     }
 }

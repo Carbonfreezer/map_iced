@@ -214,6 +214,7 @@ impl WaypointSystem {
             flag: None,
             badge: None,
             anchor: None,
+            raised: false,
         })
     }
 
@@ -348,6 +349,32 @@ impl WaypointSystem {
             .get_mut(key)
             .ok_or(WaypointError::KeyNotContained)?
             .badge = badge;
+        Ok(())
+    }
+
+    /// Raises the way point above the others, or lowers it back with `false`. Way points
+    /// overlap where the map is zoomed out, and the one drawn last covers the rest; a
+    /// raised way point is drawn after every way point that is not raised and wins the
+    /// hit test where they overlap, e.g. the places the user can pick right now.
+    /// Among themselves, raised way points keep the order of the others.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::waypoint_system::{WaypointSymbol, WaypointSystem};
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// let mut system = WaypointSystem::default();
+    /// let site = LatitudeLongitude::new(50.0, 7.0);
+    /// let shop = system.add_way_point(WaypointSymbol::cross(Color::BLACK), site, None);
+    /// let target = system.add_way_point(WaypointSymbol::cross(Color::WHITE), site, None);
+    /// // The shop may cover the target; raised, the target stays on top and clickable.
+    /// assert!(system.set_raised(target, true).is_ok());
+    /// ```
+    pub fn set_raised(&mut self, key: WaypointKey, raised: bool) -> Result<(), WaypointError> {
+        self.waypoint_collection
+            .get_mut(key)
+            .ok_or(WaypointError::KeyNotContained)?
+            .raised = raised;
         Ok(())
     }
 
@@ -508,6 +535,8 @@ pub(crate) struct WaypointInfo {
     pub(crate) badge: Option<String>,
     /// The annotation the way point is anchored to, see [`WaypointSystem::set_anchor`].
     pub(crate) anchor: Option<Anchoring>,
+    /// Drawn above the other way points, see [`WaypointSystem::set_raised`].
+    pub(crate) raised: bool,
 }
 
 /// Where an anchored way point stands, see [`WaypointSystem::set_anchor`].
