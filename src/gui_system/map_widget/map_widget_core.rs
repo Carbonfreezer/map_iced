@@ -34,9 +34,6 @@ use std::time::Instant;
 /// Horizontal gap between a way point symbol and its hover description.
 const DESCRIPTION_GAP: f32 = 4.0;
 
-/// The stroke width of a path in pixels.
-const PATH_WIDTH: f32 = 3.0;
-
 /// The stroke width of the line from an anchor to an anchored way point.
 const SPOKE_WIDTH: f32 = 1.5;
 
@@ -586,7 +583,11 @@ fn draw_shape(
                 },
             );
         }
-        RenderingInformation::Line { positions, color } => {
+        RenderingInformation::Line {
+            positions,
+            color,
+            width,
+        } => {
             let mut drawing_points = positions.iter().map(to_point);
             let Some(first_point) = drawing_points.next() else {
                 return;
@@ -600,7 +601,7 @@ fn draw_shape(
             frame.stroke(
                 &line,
                 Stroke {
-                    width: PATH_WIDTH,
+                    width,
                     style: stroke::Style::Solid(color),
                     line_cap: LineCap::Round,
                     line_join: LineJoin::Round,

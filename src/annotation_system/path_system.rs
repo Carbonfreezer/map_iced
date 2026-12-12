@@ -166,6 +166,8 @@ pub(crate) struct PathInfo {
     geometry: Arc<PathGeometry>,
     /// The colour of the line.
     color: Color,
+    /// The stroke width of the line in pixels, see [`PathSystem::update_width`].
+    width: f32,
     /// The annotation text of the path.
     /// An optional string that may be drawn in hover over.
     pub(crate) description: Option<String>,
@@ -203,6 +205,7 @@ impl Annotation for PathInfo {
         RenderingInformation::Line {
             positions: &self.geometry.dense_positions,
             color: self.color,
+            width: self.width,
         }
     }
 
@@ -210,6 +213,9 @@ impl Annotation for PathInfo {
         Box::new(self.clone())
     }
 }
+
+/// The stroke width of a path in pixels, unless [`PathSystem::update_width`] sets another.
+pub const DEFAULT_PATH_WIDTH: f32 = 3.0;
 
 /// The path system for all the different paths.
 #[derive(Debug, Clone, Default)]
@@ -249,6 +255,7 @@ impl PathSystem {
         let path = PathInfo {
             geometry: Arc::new(PathGeometry::new(positions)?),
             color,
+            width: DEFAULT_PATH_WIDTH,
             description,
             flag: None,
         };
@@ -367,6 +374,37 @@ impl PathSystem {
             .get_mut(key)
             .ok_or(PathError::KeyNotContained)?
             .color = color;
+        Ok(())
+    }
+
+    /// Changes the stroke width of the line, in pixels at every zoom level;
+    /// [`DEFAULT_PATH_WIDTH`] until set, e.g. a wider line for the selected one of many
+    /// paths. The hit test does not follow the width: a click counts near the line as
+    /// before.
+    ///
+    /// # Panics
+    /// If `width` is not a finite number above zero.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::path_system::{DEFAULT_PATH_WIDTH, PathSystem};
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// let mut system = PathSystem::default();
+    /// let track = vec![LatitudeLongitude::new(49.75, 6.63), LatitudeLongitude::new(49.76, 6.64)];
+    /// let key = system.add_path(track, Color::BLACK, None).expect("two positions");
+    /// // Twice as wide, to stand out among the other paths.
+    /// assert!(system.update_width(key, 2.0 * DEFAULT_PATH_WIDTH).is_ok());
+    /// ```
+    pub fn update_width(&mut self, key: PathKey, width: f32) -> Result<(), PathError> {
+        assert!(
+            width.is_finite() && width > 0.0,
+            "the width of a path has to be a finite number above zero, not {width}"
+        );
+        self.path_collection
+            .get_mut(key)
+            .ok_or(PathError::KeyNotContained)?
+            .width = width;
         Ok(())
     }
 
@@ -537,5 +575,35 @@ mod tests {
             system.path_collection[key].geometry.dense_positions.last(),
             Some(&LatitudeLongitude::new(50.0, 7.1))
         );
+    }
+
+    #[test]
+    fn the_width_reaches_the_rendering() {
+        let mut system = PathSystem::default();
+        let track = vec![
+            LatitudeLongitude::new(50.0, 7.0),
+            LatitudeLongitude::new(50.0, 7.1),
+        ];
+        let key = system.add_path(track, Color::BLACK, None).unwrap();
+        let width = |system: &PathSystem| match system.path_collection[key].get_render_information()
+        {
+            RenderingInformation::Line { width, .. } => width,
+            _ => panic!("a path renders as a line"),
+        };
+        assert_eq!(width(&system), DEFAULT_PATH_WIDTH);
+        system.update_width(key, 6.0).unwrap();
+        assert_eq!(width(&system), 6.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "finite number above zero")]
+    fn a_width_of_zero_panics() {
+        let mut system = PathSystem::default();
+        let track = vec![
+            LatitudeLongitude::new(50.0, 7.0),
+            LatitudeLongitude::new(50.0, 7.1),
+        ];
+        let key = system.add_path(track, Color::BLACK, None).unwrap();
+        let _ = system.update_width(key, 0.0);
     }
 }

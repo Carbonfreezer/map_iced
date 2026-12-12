@@ -145,6 +145,8 @@ pub(crate) enum RenderingInformation<'a> {
     Line {
         positions: &'a [LatitudeLongitude],
         color: Color,
+        /// The stroke width in pixels.
+        width: f32,
     },
 }
 
