@@ -5,7 +5,7 @@ use crate::annotation_system::annotation_support::{
 };
 use crate::annotation_system::path_system::PathSystem;
 use crate::annotation_system::region_system::RegionSystem;
-use crate::annotation_system::waypoint_system::{WaypointKey, WaypointSystem};
+use crate::annotation_system::waypoint_system::{WaypointKey, WaypointSystem, ZoomRange};
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
 use crate::gui_system::map_widget::focus::FocusTarget;
 
@@ -123,25 +123,35 @@ impl AnnotationSystem {
 
     /// Hands every anchored way point the current centre of its anchor, and releases
     /// those whose anchor is gone. Runs before the widgets take their snapshot, as
-    /// the anchors may have moved since.
+    /// the anchors may have moved since. An anchor that is a way point also hands
+    /// over its zoom range, see `WaypointSystem::set_zoom_range`.
     pub(crate) fn resolve_anchors(&mut self) {
-        let centers: Vec<(WaypointKey, Option<LatitudeLongitude>)> = self
+        let centers: Vec<(WaypointKey, Option<LatitudeLongitude>, ZoomRange)> = self
             .waypoint_system
             .waypoint_collection
             .iter()
             .filter_map(|(key, waypoint)| {
                 let anchor = waypoint.anchor.as_ref()?;
-                Some((key, self.anchor_center(anchor.key)))
+                let zooms = match anchor.key {
+                    AnnotationKey::Waypoint(anchor) => self
+                        .waypoint_system
+                        .waypoint_collection
+                        .get(anchor)
+                        .map_or(ZoomRange::ALL, |anchor| anchor.zooms),
+                    _ => ZoomRange::ALL,
+                };
+                Some((key, self.anchor_center(anchor.key), zooms))
             })
             .collect();
-        for (key, center) in centers {
+        for (key, center, zooms) in centers {
             let waypoint = &mut self.waypoint_system.waypoint_collection[key];
             match (center, waypoint.anchor.as_mut()) {
                 (Some(center), Some(anchoring)) => {
                     anchoring.resolved = Some(MercatorRectangle::create_from_position(
                         center,
                         waypoint.half_size,
-                    ))
+                    ));
+                    anchoring.anchor_zooms = zooms;
                 }
                 _ => waypoint.anchor = None,
             }
@@ -333,5 +343,48 @@ mod tests {
         assert_eq!(order(&system), vec![all[1], all[2], all[0]]);
         system.waypoint_system.set_raised(keys[0], false).unwrap();
         assert_eq!(order(&system), all);
+    }
+
+    /// A way point shows only in its zoom range, and one anchored to it goes with it.
+    #[test]
+    fn zoom_ranges_hide_way_points_and_their_stars() {
+        let mut system = AnnotationSystem::default();
+        let at = LatitudeLongitude::new(49.75, 6.63);
+        let symbol = WaypointSymbol::cross(Color::WHITE);
+        let site = system
+            .waypoint_system
+            .add_way_point(symbol.clone(), at, None);
+        let summary = system
+            .waypoint_system
+            .add_way_point(symbol.clone(), at, None);
+        let car = system.waypoint_system.add_way_point(symbol, at, None);
+        system
+            .waypoint_system
+            .set_anchor(car, Some(site.into()))
+            .unwrap();
+        system.waypoint_system.set_zoom_range(site, 14..).unwrap();
+        system
+            .waypoint_system
+            .set_zoom_range(summary, ..14)
+            .unwrap();
+        system.resolve_anchors();
+        let shown = |system: &AnnotationSystem, key: WaypointKey, zoom: u8| {
+            system.waypoint_system.waypoint_collection[key].shown_at(zoom)
+        };
+        for (zoom, detail) in [(0, false), (13, false), (14, true), (19, true)] {
+            assert_eq!(shown(&system, site, zoom), detail, "site at {zoom}");
+            assert_eq!(shown(&system, car, zoom), detail, "car at {zoom}");
+            assert_eq!(shown(&system, summary, zoom), !detail, "summary at {zoom}");
+        }
+        // Back to every level, the star follows once the anchors are resolved again.
+        system.waypoint_system.set_zoom_range(site, ..).unwrap();
+        system.resolve_anchors();
+        assert!(shown(&system, car, 0));
+        // Released, the car keeps only its own range.
+        system.waypoint_system.set_zoom_range(site, 14..).unwrap();
+        system.waypoint_system.set_anchor(car, None).unwrap();
+        system.resolve_anchors();
+        assert!(shown(&system, car, 0));
+        assert!(!shown(&system, site, 0));
     }
 }

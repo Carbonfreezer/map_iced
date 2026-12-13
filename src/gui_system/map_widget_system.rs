@@ -506,19 +506,27 @@ impl MapWidgetSystem {
         let converter = self.widget_collection[client_id as usize]
             .position_converter()
             .expect("Just applied focal point, position converted should exist.");
+        // The whole-numbered level the tiles are drawn at, so a way point limited to a
+        // zoom range does not flicker while a zoom runs through the fractions.
+        let zoom = converter.zoom();
         let render_points = HashmapStable::new(
             self.annotation_system
                 .get_complete_render_list()
                 .filter(|(_, annotation)| {
-                    converter
-                        .is_mercator_visible(annotation.cull_bounds(), annotation.pixel_offset())
+                    annotation.shown_at(zoom)
+                        && converter.is_mercator_visible(
+                            annotation.cull_bounds(),
+                            annotation.pixel_offset(),
+                        )
                 })
                 .map(|(key, annotation)| (key, annotation.clone_box())),
         );
         let flagged_points = HashmapStable::new(
             self.annotation_system
                 .get_complete_render_list()
-                .filter(|(_, annotation)| annotation.get_flag().is_some())
+                .filter(|(_, annotation)| {
+                    annotation.get_flag().is_some() && annotation.shown_at(zoom)
+                })
                 .map(|(key, annotation)| (key, annotation.clone_box())),
         );
 

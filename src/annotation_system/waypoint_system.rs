@@ -20,6 +20,33 @@ use iced::advanced::image::Handle;
 use iced::{Color, Vector};
 use slotmap::{SlotMap, new_key_type};
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::ops::{Bound, RangeBounds};
+
+/// The tile zoom levels a way point is shown at, see [`WaypointSystem::set_zoom_range`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ZoomRange {
+    start: Bound<u8>,
+    end: Bound<u8>,
+}
+
+impl ZoomRange {
+    /// Every zoom level, the default.
+    pub(crate) const ALL: ZoomRange = ZoomRange {
+        start: Bound::Unbounded,
+        end: Bound::Unbounded,
+    };
+
+    fn new(zooms: impl RangeBounds<u8>) -> Self {
+        ZoomRange {
+            start: zooms.start_bound().cloned(),
+            end: zooms.end_bound().cloned(),
+        }
+    }
+
+    pub(crate) fn contains(&self, zoom: u8) -> bool {
+        (self.start, self.end).contains(&zoom)
+    }
+}
 
 /// Half the size of a way point symbol in pixels, unless the symbol sets its own with
 /// [`WaypointSymbol::with_half_size`]. The half size is at the same time the pixel
@@ -217,6 +244,7 @@ impl WaypointSystem {
             badge: None,
             anchor: None,
             raised: false,
+            zooms: ZoomRange::ALL,
         })
     }
 
@@ -380,6 +408,38 @@ impl WaypointSystem {
         Ok(())
     }
 
+    /// Shows the way point only at the tile zoom levels in `zooms`, e.g. `14..` for
+    /// details that would clutter the overview, `..14` for a summary that stands in
+    /// for them there, `..` for every level again (the default). The level is the
+    /// whole-numbered one the map tiles are drawn at, the continuous zoom rounded, so
+    /// a symbol does not flicker on and off while a zoom runs through the fractions.
+    ///
+    /// Outside its range the way point is left out altogether: no symbol, no badge,
+    /// no direction arrow, no hit. The way points anchored to it (see
+    /// [`Self::set_anchor`]) go with it, on top of their own range.
+    ///
+    /// # Example
+    /// ```
+    /// use iced::Color;
+    /// use map_iced::annotation_system::waypoint_system::{WaypointSymbol, WaypointSystem};
+    /// use map_iced::gui_system::LatitudeLongitude;
+    /// let mut system = WaypointSystem::default();
+    /// let shop = system.add_way_point(WaypointSymbol::cross(Color::BLACK), LatitudeLongitude::new(50.0, 7.0), None);
+    /// // Only from zoom level 14 on, not on the overview.
+    /// assert!(system.set_zoom_range(shop, 14..).is_ok());
+    /// ```
+    pub fn set_zoom_range(
+        &mut self,
+        key: WaypointKey,
+        zooms: impl RangeBounds<u8>,
+    ) -> Result<(), WaypointError> {
+        self.waypoint_collection
+            .get_mut(key)
+            .ok_or(WaypointError::KeyNotContained)?
+            .zooms = ZoomRange::new(zooms);
+        Ok(())
+    }
+
     /// Anchors the way point to another annotation, or releases it with `None`. An
     /// anchored way point ignores its own position: it is drawn on a spoke of fixed
     /// pixel length around the centre of its anchor (see
@@ -473,6 +533,7 @@ impl WaypointSystem {
             key: anchor,
             spoke,
             resolved: None,
+            anchor_zooms: ZoomRange::ALL,
         });
         Ok(())
     }
@@ -539,6 +600,8 @@ pub(crate) struct WaypointInfo {
     pub(crate) anchor: Option<Anchoring>,
     /// Drawn above the other way points, see [`WaypointSystem::set_raised`].
     pub(crate) raised: bool,
+    /// The zoom levels it is shown at, see [`WaypointSystem::set_zoom_range`].
+    pub(crate) zooms: ZoomRange,
 }
 
 /// Where an anchored way point stands, see [`WaypointSystem::set_anchor`].
@@ -553,6 +616,9 @@ pub(crate) struct Anchoring {
     /// `AnnotationSystem::resolve_anchors` before the widgets get their snapshot;
     /// until then the way point stands at its own position.
     pub(crate) resolved: Option<MercatorRectangle>,
+    /// The zoom range of the anchor, if it is a way point; filled in with
+    /// `resolved`. The anchored way point is hidden wherever its anchor is.
+    pub(crate) anchor_zooms: ZoomRange,
 }
 
 impl WaypointInfo {
@@ -604,6 +670,14 @@ impl Annotation for WaypointInfo {
 
     fn badge(&self) -> Option<&str> {
         self.badge.as_deref()
+    }
+
+    fn shown_at(&self, zoom: u8) -> bool {
+        self.zooms.contains(zoom)
+            && self
+                .anchor
+                .as_ref()
+                .is_none_or(|anchoring| anchoring.anchor_zooms.contains(zoom))
     }
 
     fn get_flag(&self) -> Option<DirectionFlag> {

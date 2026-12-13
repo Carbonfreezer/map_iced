@@ -65,6 +65,13 @@ pub(crate) trait Annotation: Debug {
     fn badge(&self) -> Option<&str> {
         None
     }
+    /// Whether the annotation is shown at the tile zoom level `zoom`. A hidden one is
+    /// left out of the widgets' snapshot altogether: not drawn, no badge, no arrow,
+    /// no hit. By default it is shown at every level; a way point can be limited
+    /// with `WaypointSystem::set_zoom_range`.
+    fn shown_at(&self, _zoom: u8) -> bool {
+        true
+    }
     /// The direction arrow, if the annotation is flagged.
     fn get_flag(&self) -> Option<DirectionFlag>;
     /// This method returns all information to render the specific object.
