@@ -19,7 +19,7 @@ pub use bytes::Bytes;
 use iced::advanced::image::Handle;
 use iced::{Color, Vector};
 use slotmap::{SlotMap, new_key_type};
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Half the size of a way point symbol in pixels, unless the symbol sets its own with
 /// [`WaypointSymbol::with_half_size`]. The half size is at the same time the pixel
@@ -28,7 +28,7 @@ use std::f32::consts::TAU;
 /// therefore also grows the symbol.
 pub(crate) const WAYPOINT_HALF_SIZE: f64 = 12.0;
 
-/// How many spokes a ring of a star has, evenly spread starting at north.
+/// How many spokes a ring of a star has, evenly spread starting at east.
 const SPOKES_PER_RING: u16 = 8;
 
 /// The pixel length of the spokes of the first ring of a star, from the anchor to
@@ -48,11 +48,13 @@ pub(crate) fn spoke_offset(spoke: u16, half_size: f64, spoke_length: Option<f64>
     let ring = spoke / SPOKES_PER_RING;
     let step = TAU / SPOKES_PER_RING as f32;
     let turn = if ring % 2 == 1 { 0.5 } else { 0.0 };
-    let angle = ((spoke % SPOKES_PER_RING) as f32 + turn) * step;
+    // From east: north is where an attached direction arrow sits by default (above
+    // the symbol, pointing down), so the first symbols of a star keep clear of it.
+    let angle = FRAC_PI_2 + ((spoke % SPOKES_PER_RING) as f32 + turn) * step;
     let scale = (half_size / WAYPOINT_HALF_SIZE) as f32;
     let first = spoke_length.map_or(FIRST_RING_RADIUS * scale, |length| length as f32);
     let radius = first + RING_SPACING * scale * ring as f32;
-    // Clockwise from north, with y pointing down.
+    // The angle runs clockwise from north, with y pointing down.
     Vector::new(radius * angle.sin(), -radius * angle.cos())
 }
 
@@ -386,7 +388,7 @@ impl WaypointSystem {
     /// at one site, like vehicles working there, all stay visible, and so does the
     /// anchor's own symbol.
     ///
-    /// The spokes are spread clockwise from north, eight to a ring, further ones on
+    /// The spokes are spread clockwise from east, eight to a ring, further ones on
     /// longer rings; their length follows the symbol's size, or is set with
     /// [`WaypointSymbol::with_spoke_length`]. A way point keeps its spoke until it is released or anchored
     /// elsewhere, a newly anchored one takes the lowest free spoke, so no symbol jumps
@@ -679,7 +681,7 @@ mod tests {
     #[test]
     fn a_spoke_length_replaces_the_first_ring_and_keeps_the_spacing() {
         let first = spoke_offset(0, 2.0 * WAYPOINT_HALF_SIZE, Some(72.0));
-        assert!(first.x.abs() < 1e-4 && (first.y + 72.0).abs() < 1e-4);
+        assert!((first.x - 72.0).abs() < 1e-4 && first.y.abs() < 1e-4);
         let outer = spoke_offset(SPOKES_PER_RING, 2.0 * WAYPOINT_HALF_SIZE, Some(72.0));
         assert!((outer.x.hypot(outer.y) - (72.0 + 2.0 * RING_SPACING)).abs() < 1e-3);
     }
@@ -764,16 +766,20 @@ mod tests {
     }
 
     #[test]
-    fn spokes_start_north_and_turn_clockwise() {
-        let north = spoke_offset(0, WAYPOINT_HALF_SIZE, None);
-        assert!(north.x.abs() < 1e-4 && (north.y + FIRST_RING_RADIUS).abs() < 1e-4);
-        let east = spoke_offset(2, WAYPOINT_HALF_SIZE, None);
+    fn spokes_start_east_and_turn_clockwise() {
+        // East first, clear of an attached arrow above the anchor.
+        let east = spoke_offset(0, WAYPOINT_HALF_SIZE, None);
         assert!((east.x - FIRST_RING_RADIUS).abs() < 1e-4 && east.y.abs() < 1e-4);
+        let south = spoke_offset(2, WAYPOINT_HALF_SIZE, None);
+        assert!(south.x.abs() < 1e-4 && (south.y - FIRST_RING_RADIUS).abs() < 1e-4);
+        // North, under the arrow, only for the seventh symbol.
+        let north = spoke_offset(6, WAYPOINT_HALF_SIZE, None);
+        assert!(north.x.abs() < 1e-4 && (north.y + FIRST_RING_RADIUS).abs() < 1e-4);
         // The second ring is longer and turned by half a step.
         let outer = spoke_offset(SPOKES_PER_RING, WAYPOINT_HALF_SIZE, None);
         let radius = FIRST_RING_RADIUS + RING_SPACING;
         assert!((outer.x.hypot(outer.y) - radius).abs() < 1e-3);
-        assert!((outer.x.atan2(-outer.y).to_degrees() - 22.5).abs() < 1e-3);
+        assert!((outer.x.atan2(-outer.y).to_degrees() - 112.5).abs() < 1e-3);
     }
 
     #[test]
