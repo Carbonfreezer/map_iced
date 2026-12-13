@@ -12,7 +12,7 @@ use crate::gui_system::high_level_tile_cache::{CacheUpdateMessage, TileCache};
 use crate::gui_system::latitude_longitude::LatitudeLongitude;
 use crate::gui_system::map_widget::focus::FocalPoint;
 use crate::gui_system::map_widget::map_widget_components::{
-    AnnotationOverlay, SpecificInteractionCommand,
+    AnnotationOverlay, MarksOverlay, SpecificInteractionCommand,
 };
 use crate::gui_system::map_widget::map_widget_core::MapWidget;
 use crate::gui_system::tile_cache_construction::{TileCacheConfig, TileCacheError};
@@ -857,9 +857,10 @@ impl MapWidgetSystem {
         self.annotation_system.center(key)
     }
 
-    /// The canvas stack for one widget. Returns an `Element`, because the map tiles
-    /// and the annotations have to sit in two stacked canvases to end up in separate
-    /// render layers, see `AnnotationOverlay`.
+    /// The canvas stack for one widget. Returns an `Element`, because the map tiles,
+    /// the annotations and the marks on top of them (badges, direction arrows,
+    /// copyright, scale bar) have to sit in three stacked canvases to end up in
+    /// separate render layers, see `AnnotationOverlay` and `MarksOverlay`.
     ///
     /// # Example
     /// The view of an application with two map widgets side by side.
@@ -889,6 +890,7 @@ impl MapWidgetSystem {
             canvas(AnnotationOverlay::new(widget))
                 .width(Fill)
                 .height(Fill),
+            canvas(MarksOverlay::new(widget)).width(Fill).height(Fill),
         ]
         .width(Fill)
         .height(Fill)

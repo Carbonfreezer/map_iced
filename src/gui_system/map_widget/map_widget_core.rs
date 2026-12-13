@@ -57,6 +57,8 @@ pub(crate) struct MapWidget {
     overlay_cache: Cache,
     /// The drawing cache for the annotation info.
     annotation_cache: Cache,
+    /// The drawing cache for what lies on top of the symbols: badges and arrows.
+    marks_cache: Cache,
     /// The drawing cache for the scale bar, it changes with the focal point.
     scale_cache: Cache,
     /// Tiles for the current view, possibly still filling up.
@@ -111,6 +113,7 @@ impl MapWidget {
             tile_drawing_cache: Default::default(),
             overlay_cache: Default::default(),
             annotation_cache: Default::default(),
+            marks_cache: Default::default(),
             scale_cache: Default::default(),
             drawing_tiles: vec![],
             fallback_tiles: vec![],
@@ -264,6 +267,7 @@ impl MapWidget {
         self.annotation_info = render_points;
         self.place_arrows(flagged_points);
         self.annotation_cache.clear();
+        self.marks_cache.clear();
     }
 
     /// Swaps the snapshot of one annotation for a newer one that differs only in
@@ -477,11 +481,29 @@ impl MapWidget {
                 for annotation in annotations().filter(|a| is_symbol(*a)) {
                     draw_symbol(frame, converter, annotation);
                 }
-
-                for arrow in &self.arrows {
-                    draw_arrow(frame, arrow.placement, arrow.color);
-                }
             })
+    }
+
+    /// What lies on top of the symbols: the badges, then the direction arrows. Drawn
+    /// into a canvas above the annotations (see `MarksOverlay`), as their shapes are
+    /// meshes, which iced renders under every image of the same layer: in the
+    /// annotation canvas a badge would hide under its own symbol, an arrow under the
+    /// symbols around its target.
+    pub(crate) fn draw_annotation_marks(
+        &self,
+        renderer: &Renderer,
+        bounds: Rectangle,
+    ) -> Geometry<Renderer> {
+        self.marks_cache.draw(renderer, bounds.size(), |frame| {
+            if let Some(converter) = &self.position_converter {
+                for (_, annotation) in self.annotation_info.get_iterator() {
+                    draw_badge_of(frame, converter, annotation);
+                }
+            }
+            for arrow in &self.arrows {
+                draw_arrow(frame, arrow.placement, arrow.color);
+            }
+        })
     }
 
     /// Everything that depends on the overlay interaction state. Deliberately *not*
@@ -643,7 +665,8 @@ fn draw_spoke(
     }
 }
 
-/// Draws a way point symbol where it stands, with its badge.
+/// Draws a way point symbol where it stands; its badge comes with
+/// [`draw_badge_of`].
 fn draw_symbol(
     frame: &mut Frame<Renderer>,
     converter: &DrawingPositionConverter,
@@ -693,16 +716,29 @@ fn draw_symbol(
                 ..Stroke::default()
             });
         }
-        RenderingInformation::Polygon(_) | RenderingInformation::Line { .. } => return,
+        RenderingInformation::Polygon(_) | RenderingInformation::Line { .. } => {}
     }
-    if let Some(badge) = annotation.badge() {
-        draw_badge(
-            frame,
-            Point::new(padding, -padding) + draw_pos,
-            padding,
-            badge,
-        );
-    }
+}
+
+/// Draws the badge of a way point symbol, if it has one, at the symbol's top right
+/// corner.
+fn draw_badge_of(
+    frame: &mut Frame<Renderer>,
+    converter: &DrawingPositionConverter,
+    annotation: &dyn Annotation,
+) {
+    let Some(badge) = annotation.badge() else {
+        return;
+    };
+    let draw_pos =
+        converter.get_drawing_position(annotation.get_center()) + annotation.pixel_offset();
+    let padding = annotation.cull_bounds().pixel_padding();
+    draw_badge(
+        frame,
+        Point::new(padding, -padding) + draw_pos,
+        padding,
+        badge,
+    );
 }
 
 /// Draws `text` as a badge centred on `corner`, sized for a symbol of half size

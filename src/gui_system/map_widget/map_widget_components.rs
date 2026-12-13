@@ -353,8 +353,6 @@ impl canvas::Program<MapInteractionCommand> for AnnotationOverlay<'_> {
                 state,
                 cursor.position_in(bounds),
             ),
-            self.widget.draw_copyright(renderer, bounds),
-            self.widget.draw_scale(renderer, bounds),
         ]
     }
 
@@ -369,6 +367,55 @@ impl canvas::Program<MapInteractionCommand> for AnnotationOverlay<'_> {
         // the cursor sits on an annotation. The annotation cursor shape therefore lives
         // in `MapWidget::mouse_interaction`, and a click is claimed by capturing the
         // event in `update`, which only consumes that single event.
+        Interaction::None
+    }
+}
+
+/// Draws what lies on top of the annotations into a third canvas: the badges, the
+/// direction arrows, the copyright and the scale bar. Their shapes are meshes, and
+/// in the annotation canvas the way point images would cover them (see
+/// [`AnnotationOverlay`]); a layer of their own keeps them on top.
+///
+/// It only draws. Clicks and hovers, also on the arrows, are handled by the
+/// [`AnnotationOverlay`] below, whose hit test does not care which layer draws what.
+pub(crate) struct MarksOverlay<'a> {
+    widget: &'a MapWidget,
+}
+
+impl<'a> MarksOverlay<'a> {
+    /// Wraps the widget whose marks we draw.
+    pub(crate) fn new(widget: &'a MapWidget) -> Self {
+        Self { widget }
+    }
+}
+
+impl canvas::Program<MapInteractionCommand> for MarksOverlay<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry<Renderer>> {
+        vec![
+            self.widget.draw_annotation_marks(renderer, bounds),
+            self.widget.draw_copyright(renderer, bounds),
+            self.widget.draw_scale(renderer, bounds),
+        ]
+    }
+
+    // `update` is left at its default, which captures nothing, so every event
+    // reaches the canvases below. `mouse_interaction` must stay `None` for the
+    // reason given in `AnnotationOverlay::mouse_interaction`.
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        _bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Interaction {
         Interaction::None
     }
 }
