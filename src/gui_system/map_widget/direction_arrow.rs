@@ -4,7 +4,8 @@
 //!
 //! During a soft focus an arrow does not vanish when its annotation comes into view,
 //! it attaches to the symbol instead and stays until the animation is over. A flag
-//! that stays when visible keeps the attached arrow for good.
+//! that stays when visible keeps the attached arrow for good, above the symbol and
+//! pointing down once no soft focus runs.
 
 use crate::annotation_system::annotation_support::AnnotationKey;
 use iced::advanced::graphics::geometry::Frame;

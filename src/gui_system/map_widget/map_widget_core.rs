@@ -289,8 +289,10 @@ impl MapWidget {
     /// attached to its symbol and with the direction frozen, until the animation is
     /// over. Otherwise the arrow would vanish halfway through the move, and taking
     /// the direction from the centre would spin it once the centre reaches the target.
-    /// A flag that stays when visible keeps that attached arrow for good, or gets one
-    /// pointing down from above if it had none.
+    /// A flag that stays when visible keeps that attached arrow, sitting above the
+    /// symbol and pointing down (from north) outside a soft focus, so that arrows and
+    /// the symbols around a site always leave the same side free; during a soft focus
+    /// it carries its direction over as the others do.
     fn place_arrows(&mut self, flagged: HashmapStable) {
         let Some(converter) = &self.position_converter else {
             self.arrows.clear();
@@ -312,7 +314,9 @@ impl MapWidget {
                 let padding = annotation.cull_bounds().pixel_padding();
                 let placement = if !symbol_visible(size, target, padding as f64) {
                     radar_arrow(size, target)?
-                } else if animating || flag.stay_when_visible {
+                } else if flag.stay_when_visible && !animating {
+                    attached_arrow(target, DEFAULT_ATTACHED_DIRECTION, padding)
+                } else if animating {
                     let carried = previous
                         .iter()
                         .find(|arrow| arrow.key == key)
@@ -1018,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn staying_arrow_keeps_the_direction_it_came_in_with() {
+    fn staying_arrow_turns_north_once_attached() {
         use crate::annotation_system::annotation_support::DirectionFlag;
         use crate::annotation_system::waypoint_system::WaypointSymbol;
         let mut system = crate::annotation_system::annotation_compound::AnnotationSystem::default();
@@ -1046,10 +1050,12 @@ mod tests {
         widget.set_annotation_info(snapshot(), snapshot());
         assert_eq!(widget.arrows[0].placement.direction, Vector::new(1.0, 0.0));
 
+        // In view without a soft focus: above the symbol, pointing down, whatever the
+        // direction it came in with.
         widget.apply_focal_point(trier(), bounds(600.0, 400.0));
         widget.set_annotation_info(snapshot(), snapshot());
         let arrow = widget.arrows[0].placement;
-        assert_eq!(arrow.direction, Vector::new(1.0, 0.0));
-        assert!(arrow.tip.x < 300.0, "left of the symbol, pointing at it");
+        assert_eq!(arrow.direction, Vector::new(0.0, 1.0));
+        assert!(arrow.tip.y < 200.0, "above the symbol, pointing at it");
     }
 }

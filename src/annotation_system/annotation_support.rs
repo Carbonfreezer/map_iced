@@ -337,8 +337,8 @@ pub struct DirectionFlag {
     /// Whether the arrow stays while the annotation is in view. Off screen the arrow
     /// sits on the edge of the widget in any case. In view it vanishes by default,
     /// apart from during a soft focus; with this set it stays attached to the
-    /// annotation's symbol, keeping the direction it came in with from the edge, or
-    /// above the symbol pointing down if the annotation was in view all along.
+    /// annotation's symbol, above it and pointing down; during a soft focus it keeps
+    /// the direction it came in with from the edge until the animation is over.
     pub stay_when_visible: bool,
 }
 
