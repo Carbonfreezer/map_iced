@@ -27,7 +27,6 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, rule, scrollable, text};
 use iced::{Alignment, Color, Element, Fill, FillPortion, Size, Task, Theme};
 use map_iced::annotation_system::annotation_support::{AnnotationKey, DirectionFlag};
-use map_iced::annotation_system::path_system::PathError;
 use map_iced::annotation_system::region_system::{RegionShape, RegionStyle};
 use map_iced::annotation_system::waypoint_system::WaypointSymbol;
 use map_iced::gui_system::map_widget_system::{MapEvent, MapWidgetMessage, MapWidgetSystem};
@@ -374,7 +373,7 @@ impl RegionApplication {
                         .distance_units()
                         .distance_text(location.distance_from_start_meter)
                 ),
-                Err(PathError::KeyNotContained | PathError::TooFewPositions) => name.to_string(),
+                Err(_) => name.to_string(),
             },
             AnnotationKey::Waypoint(_) => name.to_string(),
         }

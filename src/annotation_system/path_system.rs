@@ -36,7 +36,11 @@ new_key_type! {
 }
 
 /// The errors of the [`PathSystem`]. A method that fails changes nothing.
+///
+/// Further errors may come without a breaking release, so a `match` on it outside
+/// this crate needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PathError {
     /// There is no path with this key, or not any more.
     KeyNotContained,
