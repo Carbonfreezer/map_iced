@@ -23,13 +23,15 @@ regions and paths as interactive annotations.
   whose direction arrows point to them when they are off screen, or also in view.
   Way points can be anchored to another annotation and are then spread around it
   as a star, at a fixed distance in pixels that the symbol can set.
+  A zoom range hides details on the overview.
 - **Regions**: circles, sectors, convex hulls and polygons with holes, e.g. for a
   cordon, a forecast gas plume or a district, replaceable without losing their key
   or style.
 - **Paths**, e.g. GPX tracks, with the distance from the start at the hovered point.
 - **Events as iced messages**: selection, hover, clicks on the map or on a direction
   arrow, and the arrival of a focus animation.
-- **Focus**: a hard jump or a soft animation to an annotation or a position.
+- **Focus**: a hard jump or a soft animation to an annotation, a position or everything
+  on the map.
 - A scale bar in metric or imperial units.
 
 ## Why choose map_iced?
@@ -48,7 +50,7 @@ Add map_iced and iced to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-map_iced = "0.3"
+map_iced = "0.4"
 iced = "0.14"
 ```
 
