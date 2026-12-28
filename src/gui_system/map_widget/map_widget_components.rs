@@ -12,8 +12,8 @@ use iced::widget::canvas::Geometry;
 use iced::widget::{Action, canvas};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, mouse, window};
 
-/// The velocity we use for mouse scrolling.
-const SCROLLING_SPEED: f32 = 0.05;
+/// The zoom levels per line of the mouse wheel.
+const SCROLLING_SPEED: f32 = 0.1;
 
 /// The font size we want to use.
 pub(crate) const FONT_SIZE: f32 = 15.0;
